@@ -5,8 +5,9 @@ button on its screen does, what it needs, and what God Mode keeps on the Mac.
 
 ## What you need
 
-- A Mac running **Paseo 0.15.4** or newer with plugins on. The Mac has to be awake and online while
-  Claude or ChatGPT uses God Mode.
+- A Mac, a Windows PC or a Linux server running **Paseo 0.15.4** or newer with plugins on. It has to
+  be awake and online while Claude or ChatGPT uses God Mode. On a Linux server everything but the voice
+  buttons works: the address, Claude and ChatGPT, and every tool; see [Linux server](#linux-server).
 - A domain in your own **Cloudflare** account. The free plan is enough; Cloudflare Registrar sells
   domains at cost. Keep that account to yourself and protect it with two-factor sign-in: whoever can
   edit its DNS or tunnels controls the address (see [security](security.md#the-tunnel-and-cloudflare)).
@@ -20,9 +21,10 @@ button on its screen does, what it needs, and what God Mode keeps on the Mac.
 
 **Address → Connect** on God Mode's screen:
 
-1. God Mode looks for `cloudflared` (Homebrew's, or its own copy in `~/.paseo/god-mode/bin/`). If it
-   is missing, it installs it with `brew install cloudflared`, or without Homebrew (and always on
-   Windows) downloads Cloudflare's release build.
+1. God Mode looks for `cloudflared` (Homebrew's, on Linux also a package's in `/usr/local/bin` or
+   `/usr/bin`, or its own copy in `~/.paseo/god-mode/bin/`). If it is missing, it installs it with
+   `brew install cloudflared`, or without Homebrew (and always on Windows) downloads Cloudflare's
+   release build for the system: `cloudflared-linux-amd64` or `-arm64` on Linux.
 2. Cloudflare's sign-in page opens on the device where you pressed the button. Sign in, pick the
    domain, press **Authorize**. The link is good for about ten minutes; press Connect again for a new one.
 3. God Mode creates a tunnel named `god-mode`, points `gm.<your domain>` at it, deletes the sign-in
@@ -61,6 +63,14 @@ ChatGPT's voice mode uses the plugins of your account, God Mode included.
 - A connected assistant shows **Disconnect**: it signs that assistant out at once, and it has to be
   connected again with a new code. Removing the connector in Claude or ChatGPT does not sign it out on
   the Mac; use Disconnect for that.
+
+## Linux server
+
+God Mode runs the same on a Linux server with the Paseo daemon, for example a VPS kept apart from your
+own computer. Nothing opens a browser on the server: press **Address → Connect** in Paseo on your Mac
+or phone, and Cloudflare's sign-in link opens there. God Mode downloads `cloudflared` into its data
+directory unless one is already installed (a `.deb`/`.rpm` from Cloudflare, or Linuxbrew). The voice
+buttons need a Mac or an iPhone, so on a Linux daemon they report that they are not supported.
 
 ## What God Mode keeps on the Mac
 
