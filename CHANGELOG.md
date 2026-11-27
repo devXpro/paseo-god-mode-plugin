@@ -10,6 +10,10 @@ GitHub release vX.Y.Z.
 
 ### Added
 
+- **Linux server.** God Mode runs on a Linux Paseo daemon: Address → Connect finds a packaged or
+  Linuxbrew `cloudflared`, or downloads Cloudflare's Linux build (amd64, arm64, arm, 386) instead of
+  the macOS archive, which could not run there. The sign-in link opens on the device you pressed the
+  button on, so a server without a desktop needs nothing more. The voice buttons stay Mac and iPhone only.
 - **Claude voice button.** A second voice button, off until **Claude voice in Paseo** is turned on: one
   tap brings the Claude desktop app forward and presses its voice mode button through Accessibility,
   opening a new chat first when Claude is elsewhere. It finds the button by several signals, not only

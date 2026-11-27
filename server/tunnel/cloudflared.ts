@@ -34,7 +34,8 @@ export interface TunnelStatus {
 
 const LOGIN_WAIT_MS = 10 * 60_000;
 const WINDOWS = process.platform === "win32";
-const BREW = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+const LINUXBREW = "/home/linuxbrew/.linuxbrew/bin";
+const BREW = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", `${LINUXBREW}/brew`];
 const tunnelDir = () => join(dataDir(), "tunnel");
 const recordFile = () => join(dataDir(), "tunnel.json");
 const configFile = () => join(tunnelDir(), "config.yml");
@@ -44,10 +45,32 @@ const pidFile = () => join(tunnelDir(), "cloudflared.pid");
 const originCert = () => join(homedir(), ".cloudflared", "cert.pem");
 const ownBinary = () => join(dataDir(), "bin", WINDOWS ? "cloudflared.exe" : "cloudflared");
 
-/** Where cloudflared is: Homebrew's, or the copy God Mode downloaded. */
-export function findCloudflared(): string | null {
-  return ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared", ownBinary()].find((path) => existsSync(path)) ?? null;
+/** Where cloudflared may be, in order: Homebrew's, a Linux package's, then the copy God Mode downloaded. */
+export function cloudflaredPaths(platform: NodeJS.Platform, own: string): string[] {
+  if (platform === "linux") return ["/usr/local/bin/cloudflared", "/usr/bin/cloudflared", `${LINUXBREW}/cloudflared`, own];
+  return ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared", own];
 }
+
+/** Where cloudflared is: Homebrew's, a Linux package's, or the copy God Mode downloaded. */
+export function findCloudflared(): string | null {
+  return cloudflaredPaths(process.platform, ownBinary()).find((path) => existsSync(path)) ?? null;
+}
+
+/** Cloudflare's release build for this system, and whether it comes packed in a .tgz. Windows has no
+ *  arm64 build, and the amd64 one runs under emulation; Linux and Windows builds are the binary itself. */
+export function releaseAsset(platform: NodeJS.Platform, cpu: string): { name: string; packed: boolean } {
+  if (platform === "win32") return { name: "cloudflared-windows-amd64.exe", packed: false };
+  if (platform === "linux") {
+    const builds: Record<string, string> = { x64: "amd64", arm64: "arm64", arm: "arm", ia32: "386" };
+    const build = builds[cpu];
+    if (!build) throw new Error(`Cloudflare has no cloudflared build for Linux on ${cpu}. Install cloudflared yourself, then press Connect again.`);
+    return { name: `cloudflared-linux-${build}`, packed: false };
+  }
+  return { name: `cloudflared-darwin-${cpu === "arm64" ? "arm64" : "amd64"}.tgz`, packed: true };
+}
+
+/** `ps` is in /bin on macOS and on most Linux systems, and only in /usr/bin on some. */
+const psBinary = () => ["/bin/ps", "/usr/bin/ps"].find((path) => existsSync(path)) ?? "/bin/ps";
 
 async function install(): Promise<string> {
   const brew = BREW.find((path) => existsSync(path));
@@ -55,9 +78,8 @@ async function install(): Promise<string> {
     const result = await run(brew, ["install", "cloudflared"], { timeoutMs: 10 * 60_000 });
     if (!result.ok) throw new Error(`brew install cloudflared failed:\n${tail(result)}`);
   } else {
-    // Without Homebrew: Cloudflare's own release build, in God Mode's data directory. On Windows it is
-    // the .exe itself; there is no arm64 build, and the amd64 one runs under emulation.
-    const asset = WINDOWS ? "cloudflared-windows-amd64.exe" : `cloudflared-darwin-${arch() === "arm64" ? "arm64" : "amd64"}.tgz`;
+    // Without Homebrew: Cloudflare's own release build, in God Mode's data directory.
+    const { name: asset, packed } = releaseAsset(process.platform, arch());
     const response = await fetch(`https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`);
     if (!response.ok) throw new Error(`Downloading ${asset} failed: HTTP ${response.status}`);
     const dir = join(dataDir(), "bin");
@@ -65,6 +87,9 @@ async function install(): Promise<string> {
     const body = Buffer.from(await response.arrayBuffer());
     if (WINDOWS) {
       await writeFile(ownBinary(), body);
+    } else if (!packed) {
+      await writeFile(ownBinary(), body, { mode: 0o755 });
+      await chmod(ownBinary(), 0o755);
     } else {
       const archive = join(dir, asset);
       await writeFile(archive, body, { mode: 0o600 });
@@ -166,7 +191,8 @@ export class Tunnel {
   private signIn(binary: string): Promise<{ loginUrl: string; done: Promise<void> }> {
     return new Promise((resolveLink, rejectLink) => {
       // A PATH without /usr/bin keeps cloudflared from opening a browser here: the link goes to the
-      // device the user pressed the button on. Windows ignores the case of variable names: Node keeps
+      // device the user pressed the button on (on Linux it keeps xdg-open out of reach the same way, so a
+      // server without a desktop just prints the link). Windows ignores the case of variable names: Node keeps
       // this PATH and drops the inherited Path, so cloudflared does not find cmd to open one either.
       const login = spawn(binary, ["tunnel", "login"], { env: { ...process.env, PATH: "/opt/homebrew/bin" }, stdio: ["ignore", "pipe", "pipe"] });
       this.login = login;
@@ -270,7 +296,7 @@ export class Tunnel {
   private async stopStray(): Promise<void> {
     const pid = Number((await readFile(pidFile(), "utf8").catch(() => "")).trim());
     if (!pid) return;
-    const command = await run("/bin/ps", ["-o", "command=", "-p", String(pid)]);
+    const command = await run(psBinary(), ["-o", "command=", "-p", String(pid)]);
     if (command.ok && command.stdout.includes("cloudflared") && command.stdout.includes(configFile())) {
       try {
         process.kill(pid);

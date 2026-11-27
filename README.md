@@ -17,7 +17,7 @@ your phone, your car or a walk, while your Mac does the work.
 [![Licence](https://img.shields.io/github/license/devXpro/paseo-god-mode-plugin?style=flat-square&color=111111&labelColor=111111&label=licence)](LICENSE)
 [![Status](https://img.shields.io/badge/status-building%20in%20public-ffb020?style=flat-square&labelColor=111111)](#status)
 
-🎙️ **Voice or chat, in Claude or ChatGPT** · 🧠 **Every agent, every project** · 🧩 **Your Paseo plugins too** · 🔘 **Three buttons, no terminal** · 🔐 **Your own tunnel and sign-in** · ⚡ **Straight to Paseo on your Mac or Windows**
+🎙️ **Voice or chat, in Claude or ChatGPT** · 🧠 **Every agent, every project** · 🧩 **Your Paseo plugins too** · 🔘 **Three buttons, no terminal** · 🔐 **Your own tunnel and sign-in** · ⚡ **Straight to Paseo on your Mac, Windows or Linux server**
 
 </div>
 
@@ -36,7 +36,8 @@ The same works in ChatGPT, typed or in its voice mode.
 ## Quick start
 
 You need:
-- a Mac running **Paseo 0.15.4** or newer, awake and online while you use God Mode;
+- a Mac, a Windows PC or a Linux server running **Paseo 0.15.4** or newer, awake and online while you
+  use God Mode (on Linux everything but the voice buttons);
 - a domain in your own **Cloudflare** account (the free plan is enough): God Mode puts its address
   there, for example `gm.example.com`;
 - **Claude** (custom connectors; voice mode in the phone app), **ChatGPT** Plus or Pro (custom MCP
