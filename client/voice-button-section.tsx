@@ -8,6 +8,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { Pressable, Text } from "react-native";
 import { type ClaudeVoiceSettings, claudeVoiceStatusRpc, getClaudeVoiceRpc, setClaudeVoiceRpc } from "../shared/claude-voice.ts";
 import { type VoiceButtonSettings, getVoiceButtonRpc, setVoiceButtonRpc } from "../shared/voice-button.ts";
 import { publishClaudeVoice, publishVoiceButton, voiceSlashFor } from "./voice-button.tsx";
@@ -175,11 +176,24 @@ function ClaudeVoiceCard() {
   );
 }
 
-export function VoiceButtonStep(_props: { theme: PluginTheme }) {
+/** The voice buttons' settings, folded each time the screen opens: set once, then mostly in the way. */
+export function VoiceButtonStep({ theme }: { theme: PluginTheme }) {
+  const [open, setOpen] = useState(false);
   return (
-    <SettingsSection title="Voice buttons">
-      <ChatGptVoiceCard />
-      <ClaudeVoiceCard />
+    <SettingsSection
+      title="Voice buttons"
+      trailing={
+        <Pressable accessibilityRole="button" accessibilityLabel={open ? "Hide the voice buttons" : "Show the voice buttons"} hitSlop={10} onPress={() => setOpen(!open)}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, fontWeight: "600" }}>{open ? "Hide" : "Show"}</Text>
+        </Pressable>
+      }
+    >
+      {open ? (
+        <>
+          <ChatGptVoiceCard />
+          <ClaudeVoiceCard />
+        </>
+      ) : null}
     </SettingsSection>
   );
 }

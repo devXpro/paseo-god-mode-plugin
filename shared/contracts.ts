@@ -10,6 +10,7 @@ export type AssistantName = z.output<typeof assistant>;
 const connection = z.object({
   id: z.string(),
   assistant,
+  name: z.string(),
   connectedAt: z.string(),
   lastUsedAt: z.string(),
 });
@@ -44,6 +45,8 @@ export const statusRpc = defineRpc({
     error: z.string().nullable(),
     publicUrl: z.string().nullable(),
     connections: z.array(connection),
+    /** A sign-in page in a browser the link from Connect did not open asks for the code: show it. */
+    codeWanted: z.boolean(),
     tunnel,
   }),
 });
@@ -55,16 +58,33 @@ export const tunnelSetupRpc = defineRpc({
   output: setup,
 });
 
-/** A five-minute sign-in code for connecting Claude or ChatGPT, and the address to paste there. */
+/** The address's Disconnect: stops the tunnel and forgets it on this Mac; answers the hostname it published. */
+export const tunnelDisconnectRpc = defineRpc({
+  name: "god-mode.tunnel.disconnect",
+  input: z.object({}),
+  output: z.object({ hostname: z.string().nullable() }),
+});
+
+/**
+ * Connect for Claude or ChatGPT: a link (good once, for ten minutes) that signs the browser in and sends
+ * it to the assistant, the address to paste there, and a five-minute code for a browser the link did not open.
+ */
 export const connectRpc = defineRpc({
   name: "god-mode.connect",
-  input: z.object({}),
-  output: z.object({ url: z.string().nullable(), code: z.string(), expiresAt: z.string() }),
+  input: z.object({ assistant }),
+  output: z.object({ url: z.string(), link: z.string(), code: z.string(), expiresAt: z.string() }),
 });
 
 /** Signs out one connection, or every one with id "all". */
 export const disconnectRpc = defineRpc({
   name: "god-mode.disconnect",
   input: z.object({ id: z.string() }),
+  output: z.object({ connections: z.array(connection) }),
+});
+
+/** Renames one connection on God Mode's screen. */
+export const renameConnectionRpc = defineRpc({
+  name: "god-mode.connection.rename",
+  input: z.object({ id: z.string(), name: z.string() }),
   output: z.object({ connections: z.array(connection) }),
 });

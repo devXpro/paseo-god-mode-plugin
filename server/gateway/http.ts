@@ -1,8 +1,9 @@
-// The HTTP side of the gateway: OAuth discovery and endpoints, the sign-in page, and /mcp, where a
-// signed-in assistant's JSON-RPC goes to the core. It listens on 127.0.0.1 only; the tunnel brings
-// the public address here.
+// The HTTP side of the gateway: OAuth discovery and endpoints, the link Connect opens, the sign-in page,
+// and /mcp, where a signed-in assistant's JSON-RPC goes to the core. It listens on 127.0.0.1 only; the
+// tunnel brings the public address here.
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { type Assistant, type OAuth, SCOPE } from "./oauth.ts";
+import { type Assistant, BROWSER_TTL_MS, type OAuth, SCOPE } from "./oauth.ts";
 
 export interface GatewayDeps {
   oauth: OAuth;
@@ -15,6 +16,33 @@ export interface GatewayDeps {
 }
 
 const MAX_BODY = 1_000_000;
+/** The cookie of a browser that the link from Connect signed in. */
+const COOKIE = "__Host-gm_signin";
+
+/** Where the link from Connect sends the browser: Claude's dialog with God Mode filled in, ChatGPT's plugins. */
+export function assistantPage(assistant: Assistant, address: string): string {
+  if (assistant === "ChatGPT") return "https://chatgpt.com/plugins";
+  // Claude's documented link to its Add custom connector dialog; %20, not +, so any decoder reads the name.
+  return `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encodeURIComponent("God Mode")}&connectorUrl=${encodeURIComponent(address)}`;
+}
+
+function readCookie(req: IncomingMessage): string | undefined {
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const [name, ...value] = part.trim().split("=");
+    if (name === COOKIE) return value.join("=") || undefined;
+  }
+  return undefined;
+}
+
+const cookie = (value: string, maxAge: number) => `${COOKIE}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
+
+/**
+ * The pages' one script: a sign-in button sends its form once and says so. A second press while the
+ * browser is still leaving would stop it on its way back to the assistant. The page's CSP allows this
+ * exact text by its hash, and no other script.
+ */
+export const SUBMIT_ONCE = `for(const f of document.forms)f.addEventListener("submit",e=>{const b=f.querySelector("button");if(b.disabled){e.preventDefault();return}b.disabled=true;b.textContent="Connecting…"})`;
+const SUBMIT_ONCE_HASH = createHash("sha256").update(SUBMIT_ONCE).digest("base64");
 
 class TooLarge extends Error {}
 
@@ -45,7 +73,7 @@ function html(res: ServerResponse, status: number, body: string) {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https:; frame-ancestors 'none'",
+    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${SUBMIT_ONCE_HASH}'; form-action 'self' https:; frame-ancestors 'none'`,
     "Referrer-Policy": "no-referrer",
   });
   res.end(body);
@@ -60,17 +88,29 @@ body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:c
 main{width:min(360px,88vw)}h1{font-size:24px;letter-spacing:-.4px;margin:0 0 10px}p{color:#9a9a9a;margin:0 0 20px;line-height:1.45}b{color:#f2f2f2}
 input{width:100%;box-sizing:border-box;padding:15px;font-size:26px;letter-spacing:6px;text-align:center;background:#111;color:#fff;border:1px solid #2a2a2a;border-radius:14px;outline:none}
 input:focus{border-color:#ffb020}button{width:100%;margin-top:12px;padding:15px;font-size:17px;font-weight:600;background:#ffb020;color:#000;border:0;border-radius:14px}
-.err{color:#ff6b6b}</style></head><body><main>${body}</main></body></html>`;
+button:disabled{opacity:.6}.err{color:#ff6b6b}.note{margin:16px 0 0;font-size:14px}</style></head><body><main>${body}</main><script>${SUBMIT_ONCE}</script></body></html>`;
 }
 
+/** The page in a browser without the sign-in from Paseo: the code God Mode's screen shows. */
 function signInPage(pageId: string, assistant: Assistant, host: string, error?: string) {
   return page(
     "God Mode — sign in",
-    `<h1>God Mode</h1><p><b>${esc(assistant)}</b> (${esc(host)}) wants to control Paseo on your Mac.<br>Enter the code from God Mode in Paseo: Connect ${esc(assistant)}.</p>` +
+    `<h1>God Mode</h1><p><b>${esc(assistant)}</b> (${esc(host)}) wants to control Paseo on your Mac.<br>This browser was not opened from Paseo, so enter the code God Mode shows in Paseo after Connect.</p>` +
       (error ? `<p class="err">${esc(error)}</p>` : "") +
       `<form method="post" action="/authorize"><input type="hidden" name="page" value="${esc(pageId)}">` +
       `<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="00000000" autofocus required>` +
       `<button type="submit">Sign in</button></form>`,
+  );
+}
+
+/** The page in a browser the link from Connect signed in: one button, no code. */
+function allowPage(pageId: string, assistant: Assistant, host: string) {
+  return page(
+    "God Mode — allow",
+    `<h1>God Mode</h1><p><b>${esc(assistant)}</b> (${esc(host)}) wants to control Paseo on your Mac.</p>` +
+      `<form method="post" action="/authorize"><input type="hidden" name="page" value="${esc(pageId)}"><input type="hidden" name="allow" value="1">` +
+      `<button type="submit">Allow</button></form>` +
+      `<p class="note">You pressed Connect in God Mode in Paseo a moment ago, so no code is needed. If you did not, close this page.</p>`,
   );
 }
 
@@ -121,22 +161,54 @@ export function createGatewayServer(deps: GatewayDeps, port: number): Server {
       deps.note?.(reply.status === 201 ? `registered a ${reply.body.client_name} connection` : "refused a registration with a foreign callback");
       return json(res, reply.status, reply.body);
     }
+    if (path.startsWith("/connect/") && req.method === "GET") {
+      const opened = deps.oauth.openLink(path.slice("/connect/".length));
+      if (!opened) {
+        deps.note?.("a spent or old link from Connect was opened");
+        return html(res, 400, messagePage("This link is spent", "It works once and for ten minutes. Press Connect in God Mode in Paseo again."));
+      }
+      deps.note?.(`a browser signed in from Paseo to connect ${opened.assistant}`);
+      res.writeHead(302, {
+        Location: assistantPage(opened.assistant, `${base()}/mcp`),
+        "Set-Cookie": cookie(opened.session, BROWSER_TTL_MS / 1000),
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
+      return res.end();
+    }
     if (path === "/authorize" && req.method === "GET") {
       const opened = deps.oauth.openPage(Object.fromEntries(url.searchParams));
       if ("error" in opened) return html(res, 400, messagePage("Cannot sign in", opened.error));
+      if (deps.oauth.signedIn(readCookie(req))) return html(res, 200, allowPage(opened.pageId, opened.assistant, opened.host));
+      deps.oauth.wantCode();
       return html(res, 200, signInPage(opened.pageId, opened.assistant, opened.host));
     }
     if (path === "/authorize" && req.method === "POST") {
       const form = Object.fromEntries(new URLSearchParams(await readBody(req)));
-      const result = deps.oauth.submitCode(form.page ?? "", form.code ?? "", base());
-      if ("redirect" in result) {
-        deps.note?.("signed in a connection");
-        res.writeHead(302, { Location: result.redirect, "Cache-Control": "no-store" });
+      const repeat = deps.oauth.repeat(form.page ?? "");
+      if (repeat && "redirect" in repeat) {
+        deps.note?.("a page approved a moment ago was sent again: on to the assistant again");
+        res.writeHead(302, { Location: repeat.redirect, "Cache-Control": "no-store" });
         return res.end();
       }
-      deps.note?.("a sign-in code was refused");
+      if (repeat) {
+        deps.note?.(`a page approved a moment ago was sent again: ${repeat.connected} is already connected`);
+        return html(res, 200, messagePage("Connected", `${repeat.connected} is connected to God Mode. You can close this tab.`));
+      }
+      const allow = form.allow === "1";
+      const result = allow ? deps.oauth.approve(form.page ?? "", readCookie(req), base()) : deps.oauth.submitCode(form.page ?? "", form.code ?? "", base());
+      if ("redirect" in result) {
+        deps.note?.(allow ? "signed in a connection with Allow" : "signed in a connection with a code");
+        // The browser's sign-in is spent by Allow; the cookie goes with it.
+        res.writeHead(302, { Location: result.redirect, "Cache-Control": "no-store", ...(allow ? { "Set-Cookie": cookie("", 0) } : {}) });
+        return res.end();
+      }
+      deps.note?.(allow ? "an Allow without a sign-in from Paseo was refused" : "a sign-in code was refused");
       const info = deps.oauth.pageInfo(form.page ?? "");
-      if (result.again && info) return html(res, 401, signInPage(form.page as string, info.assistant, info.host, result.error));
+      if (result.again && info) {
+        deps.oauth.wantCode();
+        return html(res, 401, signInPage(form.page as string, info.assistant, info.host, result.error));
+      }
       return html(res, 400, messagePage("Cannot sign in", result.error));
     }
     if (path === "/token" && req.method === "POST") {

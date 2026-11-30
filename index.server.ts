@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { CLAUDE_NEW_CHAT_URL, claudeVoiceLaunchRpc, claudeVoiceStatusRpc, getClaudeVoiceRpc, setClaudeVoiceRpc } from "./shared/claude-voice.ts";
-import { connectRpc, disconnectRpc, statusRpc, tunnelSetupRpc } from "./shared/contracts.ts";
+import { connectRpc, disconnectRpc, renameConnectionRpc, statusRpc, tunnelDisconnectRpc, tunnelSetupRpc } from "./shared/contracts.ts";
 import { VERSION } from "./shared/version.ts";
 import {
   getVoiceButtonRpc,
@@ -56,13 +56,21 @@ export default function contribute(server: PluginServerContext) {
       ...("error" in setup ? { error: setup.error } : {}),
     };
   });
-  server.handle(connectRpc, async () => {
+  server.handle(tunnelDisconnectRpc, async () => {
     await started;
-    return gateway.connect();
+    return tunnel.disconnect();
+  });
+  server.handle(connectRpc, async ({ assistant }) => {
+    await started;
+    return gateway.connect(assistant);
   });
   server.handle(disconnectRpc, async ({ id }) => {
     await started;
     return { connections: gateway.disconnect(id) };
+  });
+  server.handle(renameConnectionRpc, async ({ id, name }) => {
+    await started;
+    return { connections: gateway.rename(id, name) };
   });
 
   server.handle(getVoiceButtonRpc, async () => ({ settings: await readVoiceButton() }));

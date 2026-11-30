@@ -21,6 +21,8 @@ export interface GatewayStatus {
   error: string | null;
   publicUrl: string | null;
   connections: Connection[];
+  /** A sign-in page in a browser the link from Connect did not open asks for the code. */
+  codeWanted: boolean;
 }
 
 /** Starts listening, retrying while a previous instance (a plugin reload) still holds the port. */
@@ -102,6 +104,7 @@ export class Gateway {
       this.server = server;
       this.oauth = oauth;
       this.error = null;
+      if (this.publicUrl) oauth.moveTo(this.publicUrl);
       // Last-used times change on every call; they are written once a minute, not per request.
       this.flushTimer = setInterval(() => oauth.flush(), 60_000);
       this.flushTimer.unref();
@@ -121,13 +124,25 @@ export class Gateway {
   }
 
   status(): GatewayStatus {
-    return { running: Boolean(this.server), port: this.port, error: this.error, publicUrl: this.publicUrl, connections: this.oauth?.connections() ?? [] };
+    return {
+      running: Boolean(this.server),
+      port: this.port,
+      error: this.error,
+      publicUrl: this.publicUrl,
+      connections: this.oauth?.connections() ?? [],
+      codeWanted: this.oauth?.codeWanted() ?? false,
+    };
   }
 
-  /** A sign-in code for connecting an assistant, with the address to paste. */
-  connect(): { url: string | null; code: string; expiresAt: string } {
+  /**
+   * Connecting an assistant: the link that signs the browser in and sends it to the assistant, the
+   * address to paste, and a sign-in code for a browser the link did not open.
+   */
+  connect(assistant: Assistant): { url: string; link: string; code: string; expiresAt: string } {
     if (!this.oauth) throw new Error(this.error ?? "God Mode's gateway is not running.");
-    return { url: this.publicUrl ? `${this.publicUrl}/mcp` : null, ...this.oauth.newCode() };
+    if (!this.publicUrl) throw new Error("Set up the address first.");
+    const { token } = this.oauth.newLink(assistant);
+    return { url: `${this.publicUrl}/mcp`, link: `${this.publicUrl}/connect/${token}`, ...this.oauth.newCode() };
   }
 
   disconnect(id: string): Connection[] {
@@ -136,9 +151,16 @@ export class Gateway {
     return this.oauth.connections();
   }
 
-  /** The tunnel's public address, once it exists. */
+  rename(id: string, name: string): Connection[] {
+    if (!this.oauth) throw new Error(this.error ?? "God Mode's gateway is not running.");
+    this.oauth.rename(id, name);
+    return this.oauth.connections();
+  }
+
+  /** The tunnel's public address, once it exists; null after its Disconnect. A different address signs every connection out. */
   setPublicUrl(url: string | null): void {
     this.publicUrl = url;
+    if (url) this.oauth?.moveTo(url);
   }
 
   /** Writes the latest state after the write in flight, so writes never overlap or reorder. */

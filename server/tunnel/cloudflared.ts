@@ -1,7 +1,7 @@
 // God Mode's tunnel: cloudflared publishes the gateway at https://<label>.<domain> through the user's
 // own Cloudflare account. The plugin installs cloudflared when it is missing, signs in through a link
 // the user opens wherever they pressed the button, creates the tunnel and its DNS record, deletes the
-// sign-in key, and keeps cloudflared running for as long as the plugin runs.
+// sign-in key, and keeps cloudflared running for as long as the plugin runs, or until Disconnect.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -165,6 +165,26 @@ export class Tunnel {
   }
 
   /**
+   * Disconnect: stops cloudflared and forgets the tunnel on this Mac, its credentials included. Without
+   * the Cloudflare sign-in key God Mode cannot delete the tunnel or its DNS record, so both stay in the
+   * Cloudflare account. Answers the hostname that was published.
+   */
+  async disconnect(): Promise<{ hostname: string | null }> {
+    const hostname = this.record?.hostname ?? null;
+    this.record = null;
+    this.setupState = { step: "idle" };
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+    const child = this.child;
+    this.child = null;
+    this.connected = false;
+    child?.kill();
+    await Promise.all([recordFile(), configFile(), credentialsFile(), pidFile()].map((file) => rm(file, { force: true })));
+    this.onUrl(null);
+    return { hostname };
+  }
+
+  /**
    * The one-button setup: install cloudflared if needed, then a sign-in link for the user to open.
    * Returns once the link is known; creating the tunnel follows when Cloudflare hands over the key.
    */
@@ -264,9 +284,10 @@ export class Tunnel {
   /** Runs cloudflared and restarts it, a little later each time, whenever it stops. */
   private async run(): Promise<void> {
     const binary = findCloudflared();
-    if (!binary || this.stopping) return;
+    if (!binary || this.stopping || !this.record) return;
     await this.stopStray();
     await mkdir(tunnelDir(), { recursive: true, mode: 0o700 });
+    if (this.stopping || !this.record) return;
     const log = createWriteStream(logFile(), { flags: "a", mode: 0o600 });
     const child = spawn(binary, ["tunnel", "--config", configFile(), "run"], { stdio: ["ignore", "pipe", "pipe"] });
     this.child = child;
@@ -274,7 +295,7 @@ export class Tunnel {
     await writeFile(pidFile(), `${child.pid}\n`, { mode: 0o600 });
     const read = (chunk: Buffer) => {
       log.write(chunk);
-      if (/Registered tunnel connection/.test(String(chunk))) {
+      if (this.child === child && /Registered tunnel connection/.test(String(chunk))) {
         this.connected = true;
         this.restarts = 0;
       }
@@ -283,9 +304,11 @@ export class Tunnel {
     child.stderr?.on("data", read);
     child.on("exit", () => {
       log.end();
+      // A cloudflared that Disconnect stopped, or that a newer one replaced, is not restarted.
+      if (this.child !== child) return;
       this.child = null;
       this.connected = false;
-      if (this.stopping) return;
+      if (this.stopping || !this.record) return;
       const delay = Math.min(60_000, 1000 * 2 ** this.restarts);
       this.restarts += 1;
       this.restartTimer = setTimeout(() => void this.run(), delay);

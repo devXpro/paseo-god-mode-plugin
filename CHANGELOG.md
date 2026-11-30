@@ -14,6 +14,17 @@ GitHub release vX.Y.Z.
   Linuxbrew `cloudflared`, or downloads Cloudflare's Linux build (amd64, arm64, arm, 386) instead of
   the macOS archive, which could not run there. The sign-in link opens on the device you pressed the
   button on, so a server without a desktop needs nothing more. The voice buttons stay Mac and iPhone only.
+- **Connecting without a code.** **Connect** opens a link that works once and for ten minutes: it signs
+  that browser in for one connection and sends it on, for Claude straight into its **Add custom
+  connector** dialog with God Mode filled in. God Mode's sign-in page there asks only for **Allow**. A
+  browser or device the link did not open still gets the code, and God Mode's screen shows it only then.
+- **More than one Claude or ChatGPT account.** **Connect** stays on the screen once an assistant is
+  connected (**Add a Claude account**). Each account is a row of its own, named Claude, Claude 2 and so
+  on, and its **Edit** renames it or disconnects that account alone.
+- **Disconnect for the address.** **Address → Edit → Disconnect** stops the tunnel and forgets it on the
+  Mac, so the address can be set up again on another domain or Cloudflare account. The tunnel and its
+  DNS record stay in Cloudflare. On the same address the connections keep working; a different
+  address signs them out, since the assistants' connectors point at the old one.
 - **Claude voice button.** A second voice button, off until **Claude voice in Paseo** is turned on: one
   tap brings the Claude desktop app forward and presses its voice mode button through Accessibility,
   opening a new chat first when Claude is elsewhere. It finds the button by several signals, not only
@@ -22,6 +33,25 @@ GitHub release vX.Y.Z.
 - **Each voice button's name and places on the screen.** Under **Voice buttons**, once a button is on:
   its name (the label, Command Center title and slash command) and where it shows (workspace header,
   every chat, sidebar, Command Center, slash command).
+
+### Changed
+
+- **Disconnect signs out one account**, not every connection of that assistant, and keeps its
+  registration: ChatGPT reconnects with the client it registered once, which God Mode used to delete a
+  day later.
+- **A reconnect replaces the earlier sign-in** of the same registration, and a connection that can no
+  longer refresh (30 days unused) leaves the list.
+- **The voice buttons fold away.** Their block on God Mode's screen starts folded each time the screen
+  opens; **Show** unfolds it.
+- **Callbacks by their exact path.** Registration takes Claude's `/api/mcp/auth_callback` and ChatGPT's
+  `/connector_platform_oauth_redirect` or `/connector/oauth/<id>`, not any page on those hosts.
+
+### Fixed
+
+- **"Cannot sign in: This page expired" after a working sign-in.** A second press of **Allow** or **Sign
+  in** while the browser was still on its way back to Claude or ChatGPT stopped that way and showed this
+  error, though the connection had worked. The button now sends once and says **Connecting…**, and a page
+  sent again goes on to the assistant or says it is connected.
 
 ## [1.1.1] - 2026-11-17
 

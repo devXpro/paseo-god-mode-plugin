@@ -12,28 +12,48 @@ failures are reported. The short version for users is in the [README](../README.
 - **The key to Paseo stays on the Mac.** God Mode reads the daemon's address and local credential from
   `~/.paseo/` on every call and never sends, logs or stores them. It does not use or ask for a pairing
   link.
-- **Who can call.** Only a connection that went through God Mode's OAuth: Claude or ChatGPT, signed in
-  by you with a code from God Mode's screen. Every other request to `/mcp` gets `401`.
+- **Who can call.** Only a connection that went through God Mode's OAuth: Claude or ChatGPT, approved
+  by you with Allow in a browser God Mode's Connect opened, or with a code from God Mode's screen.
+  Every other request to `/mcp` gets `401`.
 - **The path.** Claude's and ChatGPT's servers call `https://gm.<your domain>/mcp`. Your Cloudflare
   tunnel brings the request to 127.0.0.1:47860 on the Mac; `cloudflared` dials out, so no port is open
   on the Mac or the router.
 
 ## Signing in
 
-- **Registration** (OAuth dynamic client registration) is accepted only with Claude's callbacks
-  (`claude.ai`, `claude.com`) or ChatGPT's (`chatgpt.com`, `chat.openai.com`). God Mode names each
+- **Registration** (OAuth dynamic client registration) is accepted only with Claude's callback
+  (`/api/mcp/auth_callback` on `claude.ai` or `claude.com`) or ChatGPT's
+  (`/connector_platform_oauth_redirect` or `/connector/oauth/<id>` on `chatgpt.com` or
+  `chat.openai.com`): that exact path over https, not any page on those hosts. God Mode names each
   connection by its callback, not by what the client calls itself. A registration nobody signed in with
-  is dropped after a day.
-- **The code.** Pressing Connect on God Mode's screen shows an 8-digit code. It works once, for five
-  minutes, with five tries; a new press replaces it. Without an open code nobody can sign in.
+  is dropped after a day; one that signed in is kept after Disconnect, so its assistant can sign in
+  again with it.
+- **One press.** The sign-in page runs one script, allowed by its hash and nothing else: its button sends
+  the form once. A page sent again within five minutes of its sign-in goes back to the assistant the same
+  way, or says the assistant is connected once it has taken its sign-in.
+- **Allow.** Connect on God Mode's screen opens `https://gm.<your domain>/connect/<link>` in the browser
+  of the device you pressed it on. The link works once and for ten minutes. It sets a cookie
+  (`__Host-gm_signin`: `Secure`, `HttpOnly`, `SameSite=Lax`) that lets that browser approve one
+  connection within ten minutes, then sends it on to Claude or ChatGPT. God Mode's sign-in page in that
+  browser shows Allow instead of the code; Allow spends the cookie. Another site's form never carries
+  the cookie, and a link or cookie someone else got hold of does nothing once spent or ten minutes old.
+- **The code.** In a browser without that cookie the sign-in page asks for an 8-digit code, which God
+  Mode's screen then shows under Connect. It works once, for five minutes, with five tries; a new press replaces
+  it. Without an open code or a signed-in browser nobody can sign in.
 - **Tokens.** PKCE (S256) on every sign-in. An access token lasts an hour; a refresh token lasts 30
   days, is spent on use and replaced; one that is used a second time revokes every token of that
-  sign-in. Tokens are stored in `~/.paseo/god-mode/oauth.json` as SHA-256 hashes only.
-- **Disconnect** on God Mode's screen revokes a connection at once. The assistant then has to be
-  connected again with a new code.
-- **What sign-in cannot stop:** typing your code into a sign-in page someone else opened. Enter the code
-  only on the page your own Claude or ChatGPT opened after you pressed Connect; a connection you do not
-  recognise shows up on God Mode's screen.
+  sign-in. A registration that signs in again replaces its earlier sign-in, and a sign-in with nothing
+  left to refresh leaves the list. Tokens are stored in `~/.paseo/god-mode/oauth.json` as SHA-256
+  hashes only.
+- **Disconnect** under an account on God Mode's screen revokes that connection at once. The assistant
+  then has to sign in again: Connect on God Mode's screen, then reconnect in the assistant.
+- **A new address** (the tunnel disconnected and set up on another hostname) signs every connection
+  out: the assistants' connectors point at the old address.
+- **What sign-in cannot stop:** approving a page someone else opened. For ten minutes after Connect, a
+  sign-in page that some site open in the same browser started for its own connector would show
+  Allow too, and anyone can make a page into which you type your code. Press Allow, or type the code,
+  only on the page your own Claude or ChatGPT opened right after you pressed Connect; a connection you
+  do not recognise shows up on God Mode's screen.
 
 ## The tunnel and Cloudflare
 
@@ -42,7 +62,8 @@ failures are reported. The short version for users is in the [README](../README.
   as with any connector.
 - **The tunnel's credentials** (`~/.paseo/god-mode/tunnel/credentials.json`, readable only by you) let
   whoever holds them run a connector for your tunnel and receive part of its traffic. Keep the file
-  private; to revoke it, delete the tunnel in Cloudflare.
+  private; to revoke it, delete the tunnel in Cloudflare. **Address → Disconnect** deletes the file
+  from the Mac, but the tunnel and its DNS record stay in Cloudflare until you delete them there.
 - **The Cloudflare sign-in key** (`~/.cloudflared/cert.pem`) can create and delete tunnels and DNS
   records. God Mode deletes it as soon as the tunnel and its hostname exist.
 - **Your Cloudflare account** controls the address: protect it with two-factor sign-in, and give no one

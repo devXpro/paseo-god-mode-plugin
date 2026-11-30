@@ -1,7 +1,8 @@
 # Setup
 
-God Mode has no settings to tune: one address and two connections. This page covers what each
-button on its screen does, what it needs, and what God Mode keeps on the Mac.
+God Mode has no settings to tune: one address and a connection for each Claude or ChatGPT account.
+This page covers what each button on its screen does, what it needs, and what God Mode keeps on the
+Mac.
 
 ## What you need
 
@@ -34,35 +35,58 @@ The tunnel runs as long as Paseo runs, and God Mode restarts it when it stops. I
 tunnel by hand, God Mode uses it as long as `~/.paseo/god-mode/tunnel.json` and the files in
 `~/.paseo/god-mode/tunnel/` describe it.
 
+### Disconnecting the address
+
+**Address → Edit → Disconnect** stops the tunnel and forgets it on the Mac, its credentials included.
+Claude and ChatGPT cannot reach God Mode until you connect an address again.
+
+- The tunnel and the `gm.<your domain>` record stay in your Cloudflare account: God Mode deleted its
+  Cloudflare sign-in key after the setup, so it cannot remove them. Delete them in the Cloudflare
+  dashboard (the tunnel among your tunnels, the record among the domain's DNS records) if you no
+  longer need them.
+- **Address → Connect** sets up a new tunnel, on the same domain or another one. For another
+  Cloudflare account, sign out of dash.cloudflare.com first.
+- On the same address the connections keep working. A different address signs them all out, because
+  the connectors in Claude and ChatGPT point at the old one: remove them there and connect again.
+
 ## Connecting Claude
 
-**Claude → Connect** copies the address (`https://gm.<your domain>/mcp`), shows a sign-in code and
-opens Claude's connectors (claude.ai/customize/connectors). There:
+**Claude → Connect** opens Claude's **Add custom connector** dialog (claude.ai/customize/connectors)
+with the name **God Mode** (Claude shows this name to the model) and the address
+(`https://gm.<your domain>/mcp`) filled in, in the browser of the device where you pressed it. The
+address is copied as well. There:
 
-1. **Add custom connector**, name it **God Mode** (Claude shows this name to the model), paste the
-   address, **Add**. Leave the detected options: sign in now, register automatically.
-2. **Connect**: God Mode's sign-in page opens. Enter the code from God Mode's screen.
+1. **Add**. Leave the detected options: sign in now, register automatically.
+2. **Connect**: God Mode's page opens. Press **Allow**.
 
 The connector is then available in Claude on the web, on the desktop and in the phone app, voice mode
 included. In Claude's connector settings you choose whether God Mode's tools ask before they run.
 
 ## Connecting ChatGPT
 
-**ChatGPT → Connect** copies the address, shows a code and opens chatgpt.com/plugins. There:
+**ChatGPT → Connect** copies the address and opens chatgpt.com/plugins. There:
 
 1. **Add → Add custom MCP server**, name it **God Mode**, paste the address as the **Server URL**,
    choose **OAuth**, **Create**.
-2. God Mode's sign-in page opens: enter the code.
+2. God Mode's page opens: press **Allow**.
 
 ChatGPT's voice mode uses the plugins of your account, God Mode included.
 
-## Codes and disconnecting
+## Allow, the code and more accounts
 
-- A code is 8 digits, works once, for five minutes and five tries. If it ran out, press **New code** on
-  God Mode's screen (or Connect again) and enter the new one.
-- A connected assistant shows **Disconnect**: it signs that assistant out at once, and it has to be
-  connected again with a new code. Removing the connector in Claude or ChatGPT does not sign it out on
-  the Mac; use Disconnect for that.
+- **Allow instead of a code.** Connect opens a link that works once and for ten minutes. It signs that
+  browser in for one connection, so God Mode's page there asks only for **Allow**. Press Connect again
+  for each further connection.
+- **The code** is for any other browser or device: there the page asks for it, and only then does it
+  show under Connect on God Mode's screen: 8 digits, once, for five minutes and five tries. If it ran
+  out, press **New code** and enter the new one.
+- **More accounts.** **Add a Claude account** (or a ChatGPT one) works like Connect: add the connector
+  while that account is signed in. Each account gets a row, named Claude, Claude 2 and so on: neither
+  assistant tells God Mode which account it is, so **Edit** renames it.
+- **Disconnect**, under an account's **Edit**, signs that account out at once. The assistant keeps the
+  connector: to use it again, press Connect on God Mode's screen, then reconnect God Mode in Claude or
+  ChatGPT. Removing the connector in Claude or ChatGPT does not sign it out on the Mac; use Disconnect
+  for that. An account that has not been used for 30 days leaves the list by itself.
 
 ## Linux server
 
@@ -79,7 +103,7 @@ you:
 
 | File | What it holds |
 | --- | --- |
-| `oauth.json` | Registered connections and their tokens, as SHA-256 hashes. |
+| `oauth.json` | Registered connections, their names and their tokens, as SHA-256 hashes. |
 | `secret` | The key confirmations of plugin actions and slash commands are signed with. |
 | `calls.jsonl` | The call log: the latest 2000 tool calls, read by `get_logs`. |
 | `tunnel.json` | The tunnel's address, hostname and id. |
@@ -94,4 +118,5 @@ never copies them.
 ## The voice button
 
 One switch, **ChatGPT voice in Paseo**: a button in Paseo that opens ChatGPT's own voice chat. See
-[voice-button.md](voice-button.md).
+[voice-button.md](voice-button.md). The **Voice buttons** block starts folded each time the screen
+opens; **Show** unfolds it.

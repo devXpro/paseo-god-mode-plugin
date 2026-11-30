@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createCallLog } from "./calllog.ts";
-import { createGatewayServer } from "./http.ts";
+import { SUBMIT_ONCE, createGatewayServer } from "./http.ts";
 import { OAuth, emptyState } from "./oauth.ts";
 
 const PUBLIC = "https://gm.example.com";
@@ -106,6 +106,107 @@ test("an assistant connects end to end, calls /mcp, refreshes, and a reused refr
   assert.equal(r.status, 401, "a reused refresh token signs the connection out");
   assert.match(r.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
   assert.deepEqual(g.calls.map((c) => c.assistant), ["Claude", "Claude", "Claude", "Claude"]);
+});
+
+test("Connect's link signs the browser in and sends it on; there the sign-in page asks only for Allow", async (t) => {
+  const g = await gateway();
+  t.after(g.close);
+
+  const { token } = g.oauth.newLink("Claude");
+  let r = await fetch(`${g.local}/connect/${token}`, { redirect: "manual" });
+  assert.equal(r.status, 302);
+  assert.equal(
+    r.headers.get("location"),
+    "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=God%20Mode&connectorUrl=https%3A%2F%2Fgm.example.com%2Fmcp",
+    "Claude's add-connector dialog with God Mode filled in",
+  );
+  const set = r.headers.get("set-cookie") ?? "";
+  assert.match(set, /^__Host-gm_signin=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/);
+  const cookie = set.split(";")[0] as string;
+  r = await fetch(`${g.local}/connect/${token}`, { redirect: "manual" });
+  assert.equal(r.status, 400, "the link is spent");
+  assert.equal(r.headers.get("set-cookie"), null);
+  const chatgpt = g.oauth.newLink("ChatGPT");
+  r = await fetch(`${g.local}/connect/${chatgpt.token}`, { redirect: "manual" });
+  assert.equal(r.headers.get("location"), "https://chatgpt.com/plugins");
+
+  r = await fetch(`${g.local}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [CLAUDE] }) });
+  const client = await r.json();
+  const verifier = randomBytes(32).toString("base64url");
+  const authorize = new URL(`${g.local}/authorize`);
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: client.client_id, redirect_uri: CLAUDE, code_challenge: createHash("sha256").update(verifier).digest("base64url"), state: "abc" })) {
+    authorize.searchParams.set(k, v);
+  }
+  assert.equal(g.oauth.codeWanted(), false, "Paseo shows no code while no page asks for one");
+  r = await fetch(authorize);
+  let page = await r.text();
+  assert.match(page, /name="code"/, "a browser the link did not open gets the code");
+  assert.match(page, /not opened from Paseo/);
+  assert.equal(g.oauth.codeWanted(), true, "and from then on Paseo shows the code");
+
+  r = await fetch(authorize, { headers: { cookie: `other=1; ${cookie}` } });
+  page = await r.text();
+  assert.match(page, /<b>Claude<\/b> \(claude\.ai\) wants to control Paseo on your Mac/);
+  assert.match(page, /<button type="submit">Allow<\/button>/);
+  assert.doesNotMatch(page, /name="code"/);
+  const pageId = page.match(/name="page" value="([^"]+)"/)?.[1] as string;
+
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" });
+  assert.equal(r.status, 401, "Allow from a browser without the cookie is refused");
+  assert.match(await r.text(), /sign-in from Paseo ran out/);
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { cookie });
+  assert.equal(r.status, 302);
+  assert.match(r.headers.get("set-cookie") ?? "", /^__Host-gm_signin=; Path=\/; Max-Age=0;/, "the spent sign-in's cookie is cleared");
+  assert.equal(g.oauth.codeWanted(), false, "a sign-in puts the code away again");
+  const back = new URL(r.headers.get("location") as string);
+  assert.deepEqual([back.origin + back.pathname, back.searchParams.get("state"), back.searchParams.get("iss")], [CLAUDE, "abc", PUBLIC]);
+  r = await form(`${g.local}/token`, { grant_type: "authorization_code", code: back.searchParams.get("code") as string, redirect_uri: CLAUDE, client_id: client.client_id, code_verifier: verifier });
+  assert.equal(r.status, 200);
+  assert.deepEqual(g.oauth.connections().map((c) => c.name), ["Claude"]);
+
+  r = await fetch(authorize, { headers: { cookie } });
+  assert.match(await r.text(), /name="code"/, "one Connect, one connection");
+});
+
+test("the button presses once, and a second press of an approved page goes on to the assistant or says connected", async (t) => {
+  const g = await gateway();
+  t.after(g.close);
+  const r0 = await fetch(`${g.local}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [CLAUDE] }) });
+  const client = await r0.json();
+  const verifier = randomBytes(32).toString("base64url");
+  const authorize = new URL(`${g.local}/authorize`);
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: client.client_id, redirect_uri: CLAUDE, code_challenge: createHash("sha256").update(verifier).digest("base64url"), state: "twice" })) {
+    authorize.searchParams.set(k, v);
+  }
+  let r = await fetch(authorize);
+  const page = await r.text();
+  const csp = r.headers.get("content-security-policy") ?? "";
+  const script = page.match(/<script>([^<]*)<\/script>/)?.[1] as string;
+  assert.equal(script, SUBMIT_ONCE, "the page carries the one script");
+  assert.ok(csp.includes(`script-src 'sha256-${createHash("sha256").update(script).digest("base64")}'`), "and its CSP allows exactly that script");
+  assert.doesNotMatch(csp, /unsafe-inline'[^;]*script|script-src[^;]*unsafe/, "and nothing inline besides it");
+  const pageId = page.match(/name="page" value="([^"]+)"/)?.[1] as string;
+
+  const { code } = g.oauth.newCode();
+  r = await form(`${g.local}/authorize`, { page: pageId, code });
+  const first = r.headers.get("location");
+  assert.equal(r.status, 302);
+  r = await form(`${g.local}/authorize`, { page: pageId, code });
+  assert.equal(r.status, 302, "a second press before the assistant took the code: the same way back");
+  assert.equal(r.headers.get("location"), first);
+
+  const back = new URL(first as string);
+  r = await form(`${g.local}/token`, { grant_type: "authorization_code", code: back.searchParams.get("code") as string, redirect_uri: CLAUDE, client_id: client.client_id, code_verifier: verifier });
+  assert.equal(r.status, 200);
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" });
+  assert.equal(r.status, 200, "once the assistant took it: no error");
+  const done = await r.text();
+  assert.match(done, /<h1>Connected<\/h1>/);
+  assert.match(done, /Claude is connected to God Mode\. You can close this tab\./);
+  assert.doesNotMatch(done, /Cannot sign in|expired/);
+
+  r = await form(`${g.local}/authorize`, { page: "never-was", allow: "1" });
+  assert.match(await r.text(), /Cannot sign in/, "a page that never was is still an error");
 });
 
 test("a body too large is refused, and an unknown path is a 404", async (t) => {

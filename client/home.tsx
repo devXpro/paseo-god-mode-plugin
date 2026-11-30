@@ -1,29 +1,41 @@
-import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
-import { SettingsAction, SettingsCard, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
+import { SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { type AssistantName, type ConnectionView, type TunnelView, connectRpc, disconnectRpc, statusRpc, tunnelSetupRpc } from "../shared/contracts.ts";
+import {
+  type AssistantName,
+  type ConnectionView,
+  type TunnelView,
+  connectRpc,
+  disconnectRpc,
+  renameConnectionRpc,
+  statusRpc,
+  tunnelDisconnectRpc,
+  tunnelSetupRpc,
+} from "../shared/contracts.ts";
 import { VoiceButtonStep } from "./voice-button-section.tsx";
 
 const STATUS_KEY = ["god-mode", "status"];
+const CODE_TTL_MS = 5 * 60_000;
+const MAX_NAME = 40;
 
-const ASSISTANTS: Record<AssistantName, { page: string; steps: string }> = {
+const ASSISTANTS: Record<AssistantName, { connect: string; steps: string }> = {
   Claude: {
-    page: "https://claude.ai/customize/connectors",
-    steps: "Add custom connector → name it God Mode → paste the address → Add → Connect. When it asks for a code, copy it from here.",
+    connect: "Opens Claude with God Mode filled in.",
+    steps: "In Claude: Add, then Connect, then Allow on God Mode's page.",
   },
   ChatGPT: {
-    page: "https://chatgpt.com/plugins",
-    steps: "Add → Add custom MCP server → name it God Mode → Server URL: paste the address → OAuth → Create. When it asks for a code, copy it from here.",
+    connect: "Copies the address and opens ChatGPT.",
+    steps: "In ChatGPT: Add → Add custom MCP server → name it God Mode → paste the address as the Server URL → OAuth → Create, then Allow on God Mode's page.",
   },
 };
 
 const errorText = (error: unknown) => String((error as Error)?.message ?? error);
 const settingUp = (tunnel?: TunnelView) => tunnel !== undefined && ["installing", "signing-in", "creating"].includes(tunnel.setup.step);
+const nameProblem = (name: string) => (!name.trim() ? "Give the connection a name." : name.trim().length > MAX_NAME ? `At most ${MAX_NAME} characters.` : null);
 
 function ago(iso: string): string {
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -36,11 +48,14 @@ function ago(iso: string): string {
 /** God Mode's screen: one button for the address on Cloudflare, one each for Claude and ChatGPT. */
 export function HomeScreen({ theme }: PluginSurfaceProps) {
   const status = useRpc(statusRpc);
+  // While a Connect waits for its sign-in, the screen asks more often, so the new account shows up soon.
+  const [waitingUntil, setWaitingUntil] = useState(0);
   const query = useQuery({
     queryKey: STATUS_KEY,
     queryFn: () => status({}),
-    refetchInterval: (q) => (settingUp(q.state.data?.tunnel) ? 2000 : 10_000),
+    refetchInterval: (q) => (settingUp(q.state.data?.tunnel) || Date.now() < waitingUntil ? 2000 : 10_000),
   });
+  const waiting = () => setWaitingUntil(Date.now() + 10 * 60_000);
   const data = query.data;
   const address = data?.tunnel.url ? `${data.tunnel.url}/mcp` : null;
   return (
@@ -59,18 +74,21 @@ export function HomeScreen({ theme }: PluginSurfaceProps) {
           <SettingsRow label="God Mode is stopped" error={data.error ?? "Reload the plugin."} />
         </SettingsCard>
       ) : null}
-      <AddressSection theme={theme} tunnel={data?.tunnel} />
-      <AssistantSection theme={theme} name="Claude" address={address} connections={data?.connections ?? []} />
-      <AssistantSection theme={theme} name="ChatGPT" address={address} connections={data?.connections ?? []} />
+      <AddressSection tunnel={data?.tunnel} />
+      <AssistantSection name="Claude" address={address} connections={data?.connections ?? []} codeWanted={data?.codeWanted ?? false} onWaiting={waiting} />
+      <AssistantSection name="ChatGPT" address={address} connections={data?.connections ?? []} codeWanted={data?.codeWanted ?? false} onWaiting={waiting} />
       <VoiceButtonStep theme={theme} />
       {data ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, textAlign: "center" }}>God Mode {data.version}</Text> : null}
     </ScrollView>
   );
 }
 
-function AddressSection({ theme, tunnel }: { theme: PluginTheme; tunnel?: TunnelView }) {
+function AddressSection({ tunnel }: { tunnel?: TunnelView }) {
   const client = useQueryClient();
+  const toast = useToast();
   const begin = useRpc(tunnelSetupRpc);
+  const unplug = useRpc(tunnelDisconnectRpc);
+  const [open, setOpen] = useState(false);
   const start = useMutation({
     mutationFn: () => begin({}),
     onSuccess: (setup) => {
@@ -78,15 +96,39 @@ function AddressSection({ theme, tunnel }: { theme: PluginTheme; tunnel?: Tunnel
       void client.invalidateQueries({ queryKey: STATUS_KEY });
     },
   });
+  const stop = useMutation({
+    mutationFn: () => unplug({}),
+    onSuccess: ({ hostname }) => {
+      setOpen(false);
+      toast.show(hostname ? `Disconnected. ${hostname} and its tunnel stay in Cloudflare.` : "Disconnected.");
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+    },
+  });
   const step = tunnel?.setup.step ?? "idle";
   let body;
   if (tunnel?.url) {
+    const host = tunnel.hostname ?? tunnel.url;
     const state = tunnel.connected ? "Working" : tunnel.running ? "Connecting…" : "Stopped";
-    const color = tunnel.connected ? theme.colors.statusSuccess : tunnel.running ? theme.colors.foregroundMuted : theme.colors.statusDanger;
     body = (
-      <SettingsRow label={tunnel.hostname ?? tunnel.url} hint="Claude and ChatGPT reach this Mac here.">
-        <Text style={{ color, fontWeight: "600" }}>{state}</Text>
-      </SettingsRow>
+      <>
+        <SettingsAction
+          label={`${host} · ${state}`}
+          hint="Claude and ChatGPT reach this Mac here."
+          error={tunnel.running ? null : "cloudflared is not running; God Mode starts it again on its own."}
+          actionLabel={open ? "Done" : "Edit"}
+          onPress={() => setOpen(!open)}
+        />
+        {open ? (
+          <SettingsAction
+            label="Disconnect Cloudflare"
+            hint={`Stops the tunnel and forgets it on this Mac: Claude and ChatGPT cannot reach God Mode until you connect an address again. The tunnel and the ${host} record stay in your Cloudflare account; delete them there if you no longer need them. A different address later signs Claude and ChatGPT out.`}
+            actionLabel={stop.isPending ? "Disconnecting…" : "Disconnect"}
+            disabled={stop.isPending}
+            onPress={() => stop.mutate()}
+            error={stop.isError ? errorText(stop.error) : null}
+          />
+        ) : null}
+      </>
     );
   } else if (step === "installing") {
     body = <SettingsRow label="Cloudflare" hint="Installing cloudflared…" />;
@@ -105,7 +147,7 @@ function AddressSection({ theme, tunnel }: { theme: PluginTheme; tunnel?: Tunnel
     body = (
       <SettingsAction
         label="Cloudflare"
-        hint="Needs a domain in your Cloudflare account. Press Connect, sign in, pick the domain, press Authorize."
+        hint="Needs a domain in your Cloudflare account. Press Connect, sign in, pick the domain, press Authorize. For another Cloudflare account, sign out of dash.cloudflare.com first."
         actionLabel={start.isPending ? "Starting…" : "Connect"}
         disabled={start.isPending}
         onPress={() => start.mutate()}
@@ -120,90 +162,139 @@ function AddressSection({ theme, tunnel }: { theme: PluginTheme; tunnel?: Tunnel
   );
 }
 
-function AssistantSection({ theme, name, address, connections }: { theme: PluginTheme; name: AssistantName; address: string | null; connections: ConnectionView[] }) {
+/** One assistant: a row per connected account, and Connect for one more. The code shows only once a page asks for it. */
+function AssistantSection({
+  name,
+  address,
+  connections,
+  codeWanted,
+  onWaiting,
+}: { name: AssistantName; address: string | null; connections: ConnectionView[]; codeWanted: boolean; onWaiting: () => void }) {
   const toast = useToast();
-  const client = useQueryClient();
   const connect = useRpc(connectRpc);
-  const disconnect = useRpc(disconnectRpc);
-  const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
-  const mine = connections.filter((c) => c.assistant === name);
-  const { page, steps } = ASSISTANTS[name];
+  // The open Connect: its fallback code, and the moment it was pressed by the gateway's clock.
+  const [pending, setPending] = useState<{ code: string; expiresAt: string; since: number } | null>(null);
+  // By name, not by last use: rows that move while you aim at Edit are no good.
+  const mine = connections.filter((c) => c.assistant === name).sort((a, b) => a.name.localeCompare(b.name));
+  const arrived = pending !== null && mine.some((c) => Date.parse(c.connectedAt) >= pending.since);
+
+  useEffect(() => {
+    if (!arrived) return;
+    setPending(null);
+    toast.show(`${name} connected`);
+  }, [arrived, name, toast]);
 
   const start = useMutation({
-    mutationFn: () => connect({}),
+    mutationFn: () => connect({ assistant: name }),
     onSuccess: async (result) => {
-      setCode({ code: result.code, expiresAt: result.expiresAt });
-      if (result.url) {
+      setPending({ code: result.code, expiresAt: result.expiresAt, since: Date.parse(result.expiresAt) - CODE_TTL_MS });
+      onWaiting();
+      try {
         await copyText(result.url);
-        toast.show(`Address copied. Paste it in ${name}.`);
+        if (name === "ChatGPT") toast.show("Address copied. Paste it in ChatGPT.");
+      } catch {
+        // The Address row below has its own Copy; the browser opens either way.
       }
-      void openExternalUrl(page);
+      void openExternalUrl(result.link);
     },
   });
   const freshCode = useMutation({
-    mutationFn: () => connect({}),
-    onSuccess: (result) => setCode({ code: result.code, expiresAt: result.expiresAt }),
-  });
-  const end = useMutation({
-    mutationFn: async () => {
-      for (const c of mine) await disconnect({ id: c.id });
-    },
-    onSuccess: () => {
-      setCode(null);
-      void client.invalidateQueries({ queryKey: STATUS_KEY });
-    },
+    mutationFn: () => connect({ assistant: name }),
+    onSuccess: (result) => setPending((open) => (open ? { ...open, code: result.code, expiresAt: result.expiresAt } : open)),
   });
   const copy = async (text: string, what: string) => {
     await copyText(text);
     toast.show(`${what} copied`);
   };
 
-  if (mine.length > 0) {
-    return (
-      <SettingsSection title={name}>
-        <SettingsCard>
-          <SettingsAction
-            label={`${name} · connected`}
-            hint={`Used ${ago(mine[0]?.lastUsedAt ?? new Date().toISOString())}`}
-            actionLabel={end.isPending ? "Disconnecting…" : "Disconnect"}
-            disabled={end.isPending}
-            onPress={() => end.mutate()}
-            error={end.isError ? errorText(end.error) : null}
-          />
-        </SettingsCard>
-      </SettingsSection>
-    );
-  }
-  const expired = code ? Date.parse(code.expiresAt) < Date.now() : false;
+  const expired = pending ? Date.parse(pending.expiresAt) < Date.now() : false;
   return (
     <SettingsSection title={name}>
       <SettingsCard>
+        {mine.map((c) => (
+          <ConnectionRow key={c.id} connection={c} assistant={name} />
+        ))}
         <SettingsAction
-          label={`Connect ${name}`}
-          hint={address ? `Opens ${name} and copies the address.` : "Set up the address first."}
+          label={mine.length ? `Add a ${name} account` : `Connect ${name}`}
+          hint={address ? ASSISTANTS[name].connect : "Set up the address first."}
           actionLabel={start.isPending ? "…" : "Connect"}
           disabled={!address || start.isPending}
           onPress={() => start.mutate()}
           error={start.isError ? errorText(start.error) : null}
         />
-        {code && address ? (
+        {pending && address ? (
           <>
-            <SettingsRow label="What to do" hint={steps} />
+            <SettingsRow label="Finish in the browser" hint={ASSISTANTS[name].steps} />
             <SettingsAction label="Address" hint={address} actionLabel="Copy" onPress={() => void copy(address, "Address")} />
-            <SettingsAction
-              label="Code"
-              hint={expired ? "Expired. Get a new one." : "Good for five minutes and one sign-in."}
-              actionLabel={expired ? "New code" : "Copy"}
-              onPress={() => (expired ? freshCode.mutate() : void copy(code.code, "Code"))}
-            />
-            {!expired ? (
-              <View style={{ paddingHorizontal: 16, paddingBottom: 14 }}>
-                <Text style={{ color: theme.colors.foreground, fontSize: 30, fontWeight: "700", letterSpacing: 6, fontVariant: ["tabular-nums"] }}>{code.code}</Text>
-              </View>
+            {codeWanted ? (
+              <SettingsAction
+                label={expired ? "Code expired" : `Code ${pending.code}`}
+                hint="God Mode's page in another browser or on another device asks for it. Good for five minutes and one sign-in."
+                actionLabel={expired ? "New code" : "Copy"}
+                disabled={freshCode.isPending}
+                onPress={() => (expired ? freshCode.mutate() : void copy(pending.code, "Code"))}
+              />
             ) : null}
           </>
         ) : null}
       </SettingsCard>
     </SettingsSection>
+  );
+}
+
+/** A connected account: its name and use; Edit opens the name and Disconnect for this account only. */
+function ConnectionRow({ connection, assistant }: { connection: ConnectionView; assistant: AssistantName }) {
+  const client = useQueryClient();
+  const disconnect = useRpc(disconnectRpc);
+  const rename = useRpc(renameConnectionRpc);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const close = () => {
+    setOpen(false);
+    setDraft(null);
+  };
+  const end = useMutation({
+    mutationFn: () => disconnect({ id: connection.id }),
+    onSuccess: () => {
+      close();
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+    },
+  });
+  const save = useMutation({
+    mutationFn: (name: string) => rename({ id: connection.id, name }),
+    onSuccess: () => {
+      close();
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+    },
+  });
+  const problem = draft === null ? null : nameProblem(draft);
+  const done = () => {
+    if (draft !== null && !problem && draft.trim() !== connection.name) save.mutate(draft.trim());
+    else if (!problem) close();
+  };
+  return (
+    <>
+      <SettingsAction
+        label={connection.name}
+        hint={`Connected ${ago(connection.connectedAt)} · used ${ago(connection.lastUsedAt)}`}
+        actionLabel={open ? (save.isPending ? "Saving…" : "Done") : "Edit"}
+        disabled={save.isPending}
+        onPress={() => (open ? done() : setOpen(true))}
+        error={save.isError ? errorText(save.error) : null}
+      />
+      {open ? (
+        <>
+          <SettingsInput label="Name" hint="How this account shows here." initialValue={connection.name} placeholder={assistant} onChangeText={setDraft} error={problem} />
+          <SettingsAction
+            label="Disconnect"
+            hint={`Signs this account out of God Mode at once. ${assistant} keeps the connector: to use it again, press Connect here, then reconnect God Mode in ${assistant}.`}
+            actionLabel={end.isPending ? "Disconnecting…" : "Disconnect"}
+            disabled={end.isPending}
+            onPress={() => end.mutate()}
+            error={end.isError ? errorText(end.error) : null}
+          />
+        </>
+      ) : null}
+    </>
   );
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { ACCESS_TTL_MS, MAX_TRIES, OAuth, type OAuthState, SIGN_IN_TTL_MS, assistantFor, emptyState } from "./oauth.ts";
+import { ACCESS_TTL_MS, BROWSER_TTL_MS, MAX_NAME, MAX_TRIES, OAuth, type OAuthState, REFRESH_TTL_MS, SIGN_IN_TTL_MS, assistantFor, emptyState } from "./oauth.ts";
 
 const ISSUER = "https://gm.example.com";
 const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
@@ -20,11 +20,8 @@ const pkce = () => {
   return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
 };
 
-/** Registration, the sign-in page, the code and the token exchange, as an assistant walks them. */
-function connect(oauth: OAuth, redirect = CLAUDE, method = "none") {
-  const registered = oauth.register({ redirect_uris: [redirect], token_endpoint_auth_method: method });
-  const clientId = registered.body.client_id as string;
-  const secret = registered.body.client_secret as string | undefined;
+/** The sign-in page, the code and the token exchange for a registered client, as an assistant walks them. */
+function signIn(oauth: OAuth, clientId: string, redirect: string, secret?: string) {
   const { verifier, challenge } = pkce();
   const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state: "s1" });
   assert.ok("pageId" in page);
@@ -33,7 +30,15 @@ function connect(oauth: OAuth, redirect = CLAUDE, method = "none") {
   assert.ok("redirect" in signed);
   const grant = new URL(signed.redirect).searchParams.get("code") as string;
   const reply = oauth.token({ grant_type: "authorization_code", code: grant, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, ...(secret ? { client_secret: secret } : {}) });
-  return { clientId, secret, reply, redirect: signed.redirect };
+  return { reply, redirect: signed.redirect };
+}
+
+/** Registration, then the sign-in. */
+function connect(oauth: OAuth, redirect = CLAUDE, method = "none") {
+  const registered = oauth.register({ redirect_uris: [redirect], token_endpoint_auth_method: method });
+  const clientId = registered.body.client_id as string;
+  const secret = registered.body.client_secret as string | undefined;
+  return { clientId, secret, ...signIn(oauth, clientId, redirect, secret) };
 }
 
 test("callbacks name the assistant; anything else is no one", () => {
@@ -43,6 +48,25 @@ test("callbacks name the assistant; anything else is no one", () => {
   assert.equal(assistantFor("http://claude.ai/api/mcp/auth_callback"), null, "https only");
   assert.equal(assistantFor("https://evil.example/cb"), null);
   assert.equal(assistantFor("not a url"), null);
+});
+
+test("only the exact callback paths count, not any page on the assistant's host", () => {
+  assert.equal(assistantFor("https://chat.openai.com/connector_platform_oauth_redirect"), "ChatGPT");
+  assert.equal(assistantFor("https://chatgpt.com/connector/oauth/abc_DEF-123"), "ChatGPT", "ChatGPT's per-connector callback");
+  for (const uri of [
+    "https://claude.ai/",
+    "https://claude.ai/api/mcp/auth_callback/x",
+    "https://claude.ai/redirect?to=https://evil.example",
+    "https://chatgpt.com/connector/oauth/",
+    "https://chatgpt.com/connector/oauth/a/b",
+    `${CHATGPT}?next=https://evil.example`,
+    `${CLAUDE}#x`,
+    "https://claude.ai:8443/api/mcp/auth_callback",
+    "https://someone@claude.ai/api/mcp/auth_callback",
+    "https://evil.claude.ai.example/api/mcp/auth_callback",
+  ]) {
+    assert.equal(assistantFor(uri), null, uri);
+  }
 });
 
 test("registration takes only Claude's or ChatGPT's callbacks, and a secret only when asked for", () => {
@@ -174,4 +198,161 @@ test("registrations nobody signed in with go after a day; tokens are stored only
   const stored = JSON.stringify(saved.at(-1));
   assert.ok(!stored.includes(done.reply.body.access_token as string));
   assert.ok(!stored.includes(done.reply.body.refresh_token as string));
+});
+
+test("a link from Connect signs one browser in, and its Allow approves one connection without a code", () => {
+  const { oauth, advance } = setup();
+  const clientId = oauth.register({ redirect_uris: [CLAUDE] }).body.client_id as string;
+  const { verifier, challenge } = pkce();
+  const open = () => {
+    const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: challenge, state: "s9" });
+    assert.ok("pageId" in page);
+    return page.pageId;
+  };
+  const { token } = oauth.newLink("Claude");
+  const opened = oauth.openLink(token);
+  assert.ok(opened);
+  assert.equal(opened.assistant, "Claude", "the link knows where to send the browser");
+  assert.equal(oauth.openLink(token), null, "a link works once");
+  assert.ok(oauth.signedIn(opened.session));
+  assert.equal(oauth.signedIn(undefined), false);
+  assert.equal(oauth.signedIn("forged"), false);
+  assert.ok("error" in oauth.approve(open(), undefined, ISSUER), "Allow without the sign-in does nothing");
+
+  const approved = oauth.approve(open(), opened.session, ISSUER);
+  assert.ok("redirect" in approved);
+  const back = new URL(approved.redirect);
+  assert.deepEqual([`${back.origin}${back.pathname}`, back.searchParams.get("state"), back.searchParams.get("iss")], [CLAUDE, "s9", ISSUER]);
+  const reply = oauth.token({ grant_type: "authorization_code", code: back.searchParams.get("code") as string, redirect_uri: CLAUDE, client_id: clientId, code_verifier: verifier });
+  assert.equal(reply.status, 200);
+  assert.deepEqual(oauth.connections().map((c) => c.name), ["Claude"]);
+
+  assert.equal(oauth.signedIn(opened.session), false, "Allow spends the sign-in");
+  const second = oauth.approve(open(), opened.session, ISSUER);
+  assert.ok("error" in second && second.again, "another connection needs another Connect, or the code");
+
+  const late = oauth.newLink("ChatGPT");
+  advance(BROWSER_TTL_MS + 1);
+  assert.equal(oauth.openLink(late.token), null, "a link is good for ten minutes");
+  const idle = oauth.openLink(oauth.newLink("ChatGPT").token);
+  assert.ok(idle);
+  advance(BROWSER_TTL_MS + 1);
+  assert.ok("error" in oauth.approve(open(), idle.session, ISSUER), "and the browser it signed in for ten more");
+});
+
+test("connections are named Claude, Claude 2…; a rename stays through a reconnect, which replaces the old sign-in", () => {
+  const { oauth, advance } = setup();
+  const first = connect(oauth, CLAUDE);
+  advance(1000);
+  const second = connect(oauth, CLAUDE, "client_secret_post");
+  advance(1000);
+  connect(oauth, CHATGPT);
+  assert.deepEqual(oauth.connections().map((c) => c.name).sort(), ["ChatGPT", "Claude", "Claude 2"]);
+
+  const id = oauth.connections().find((c) => c.name === "Claude 2")?.id as string;
+  oauth.rename(id, "  Work\n\taccount ");
+  assert.equal(oauth.connections().find((c) => c.id === id)?.name, "Work account", "one line, trimmed");
+  oauth.rename(id, "x".repeat(MAX_NAME + 10));
+  assert.equal(oauth.connections().find((c) => c.id === id)?.name, "x".repeat(MAX_NAME));
+  oauth.rename(id, "Work");
+  assert.throws(() => oauth.rename(id, " \n "), /Give the connection a name/);
+  assert.throws(() => oauth.rename("nobody", "Home"), /no such connection/);
+
+  advance(1000);
+  const again = signIn(oauth, second.clientId, CLAUDE, second.secret);
+  assert.equal(again.reply.status, 200);
+  const claude = oauth.connections().filter((c) => c.assistant === "Claude");
+  assert.deepEqual(claude.map((c) => c.name).sort(), ["Claude", "Work"], "still two Claude accounts, one of them renamed");
+  assert.equal(oauth.authenticate(second.reply.body.access_token as string), null, "the earlier sign-in of that registration is gone");
+  assert.ok(oauth.authenticate(again.reply.body.access_token as string));
+  assert.ok(oauth.authenticate(first.reply.body.access_token as string), "the other account is untouched");
+});
+
+test("Disconnect keeps the registration, so the assistant signs in again with it", () => {
+  const { oauth, state, advance } = setup();
+  const chatgpt = connect(oauth, CHATGPT);
+  oauth.revoke(oauth.connections()[0]?.id as string);
+  assert.deepEqual(oauth.connections(), []);
+  assert.equal(oauth.authenticate(chatgpt.reply.body.access_token as string), null);
+  advance(25 * 60 * 60_000);
+  oauth.register({ redirect_uris: [CLAUDE] });
+  assert.ok(state.clients[chatgpt.clientId], "a registration that signed in survives the cleanup of unused ones");
+  const again = signIn(oauth, chatgpt.clientId, CHATGPT);
+  assert.equal(again.reply.status, 200, "ChatGPT reconnects with the client it registered once");
+  assert.deepEqual(oauth.connections().map((c) => c.name), ["ChatGPT"]);
+});
+
+test("a connection that can no longer refresh leaves the list", () => {
+  const { oauth, state, advance } = setup();
+  const idle = connect(oauth, CLAUDE);
+  advance(10 * 24 * 60 * 60_000);
+  connect(oauth, CHATGPT);
+  advance(REFRESH_TTL_MS - 10 * 24 * 60 * 60_000 + 1);
+  assert.deepEqual(oauth.connections().map((c) => c.name), ["ChatGPT"], "Claude's refresh token ran out after 30 idle days");
+  assert.ok(Object.values(state.tokens).every((t) => t.clientId !== idle.clientId), "its tokens are gone");
+  assert.ok(state.clients[idle.clientId], "its registration stays for a reconnect");
+});
+
+test("a new address signs every connection out; the same address keeps them", () => {
+  const { oauth, state } = setup();
+  oauth.moveTo("https://gm.example.com");
+  const done = connect(oauth, CLAUDE);
+  oauth.moveTo("https://gm.example.com");
+  assert.equal(oauth.connections().length, 1);
+  oauth.moveTo("https://gm.other.org");
+  assert.deepEqual(oauth.connections(), []);
+  assert.equal(oauth.authenticate(done.reply.body.access_token as string), null);
+  assert.deepEqual(state.clients, {}, "the assistants add the new address afresh");
+  assert.equal(state.address, "https://gm.other.org");
+});
+
+test("connections from before names and addresses keep working; the oldest is named first", () => {
+  const { oauth, state, advance } = setup();
+  const older = connect(oauth, CLAUDE);
+  advance(1000);
+  const newer = connect(oauth, CLAUDE);
+  const legacy: OAuthState = structuredClone(state);
+  for (const client of Object.values(legacy.clients)) {
+    delete client.name;
+    delete client.signedInAt;
+  }
+  delete legacy.address;
+  const restarted = new OAuth(legacy, () => {}, () => Date.parse("2026-11-16T12:00:05Z"));
+  assert.deepEqual(
+    Object.fromEntries(restarted.connections().map((c) => [c.name, legacy.families[c.id]?.clientId])),
+    { Claude: older.clientId, "Claude 2": newer.clientId },
+  );
+  assert.ok(restarted.authenticate(older.reply.body.access_token as string));
+  restarted.moveTo("https://gm.example.com");
+  assert.equal(restarted.connections().length, 2, "the first address the gateway reports signs nobody out");
+});
+
+test("the code is wanted only once a page asks for it, until a sign-in or ten minutes", () => {
+  const { oauth, advance } = setup();
+  assert.equal(oauth.codeWanted(), false);
+  oauth.wantCode();
+  assert.equal(oauth.codeWanted(), true);
+  advance(10 * 60_000 + 1);
+  assert.equal(oauth.codeWanted(), false, "ten minutes, as long as the page itself");
+  oauth.wantCode();
+  connect(oauth, CLAUDE);
+  assert.equal(oauth.codeWanted(), false, "a sign-in puts it away");
+});
+
+test("a page approved a moment ago and sent again goes the same way back, then reads as connected", () => {
+  const { oauth, advance } = setup();
+  const clientId = oauth.register({ redirect_uris: [CHATGPT] }).body.client_id as string;
+  const { verifier, challenge } = pkce();
+  const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CHATGPT, code_challenge: challenge });
+  assert.ok("pageId" in page);
+  assert.equal(oauth.repeat(page.pageId), null, "nothing to repeat before an approval");
+  const signed = oauth.submitCode(page.pageId, oauth.newCode().code, ISSUER);
+  assert.ok("redirect" in signed);
+  assert.deepEqual(oauth.repeat(page.pageId), { redirect: signed.redirect });
+  const grant = new URL(signed.redirect).searchParams.get("code") as string;
+  assert.equal(oauth.token({ grant_type: "authorization_code", code: grant, client_id: clientId, code_verifier: verifier }).status, 200);
+  assert.deepEqual(oauth.repeat(page.pageId), { connected: "ChatGPT" });
+  advance(5 * 60_000 + 1);
+  oauth.newLink("ChatGPT");
+  assert.equal(oauth.repeat(page.pageId), null, "only for five minutes");
 });

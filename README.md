@@ -51,12 +51,17 @@ You need:
 2. **Open God Mode in the sidebar.** It has three buttons:
    1. **Address → Connect.** Cloudflare opens: sign in, pick your domain, press **Authorize**. God Mode
       creates `gm.<your domain>` and keeps the tunnel running.
-   2. **Claude → Connect.** Claude opens on its connectors and the address is copied: **Add custom
-      connector**, name it God Mode, paste the address, **Add**, **Connect**, then enter the code God
-      Mode shows.
+   2. **Claude → Connect.** Claude opens its **Add custom connector** dialog with God Mode filled in:
+      **Add**, **Connect**, then **Allow** on God Mode's page.
    3. **ChatGPT → Connect.** chatgpt.com/plugins opens and the address is copied: **Add → Add custom
       MCP server**, name it God Mode, paste the address as the **Server URL**, choose **OAuth**,
-      **Create**, then enter the code.
+      **Create**, then **Allow** on God Mode's page.
+
+   There is no code to type: the button opened that browser, so God Mode knows it is you. In another
+   browser or on another device God Mode's page asks for the code its screen shows. Connect once more
+   for every further Claude or ChatGPT account; each account gets a row whose **Edit** renames or
+   disconnects it, and **Address → Edit → Disconnect** frees the address for another domain or
+   Cloudflare account.
 3. **Ask.** *"What are my agents doing?"* — by voice or in a chat.
 
 `main` is where development happens; releases are the tags.
@@ -79,8 +84,9 @@ flowchart LR
   address.
 - **Your Cloudflare tunnel gives it that address.** `cloudflared` dials out to Cloudflare; no port is
   opened on your Mac or your router.
-- **Claude and ChatGPT sign in.** Each registers itself with God Mode and you sign it in once with a
-  short code from God Mode's screen. You can disconnect either from the same screen.
+- **Claude and ChatGPT sign in.** Each registers itself with God Mode, and you approve it once with
+  **Allow** in the browser God Mode's Connect opened (in any other browser, with a short code from God
+  Mode's screen). Every account is a connection of its own that you can rename or disconnect there.
 - **Paseo is reached directly**, on the same Mac, with the daemon's local credential: nothing about
   Paseo leaves the Mac except the answers you ask for.
 
@@ -108,7 +114,8 @@ Every tool, with its arguments and rules: [docs/tools.md](docs/tools.md).
 - **The key to Paseo never leaves your Mac.** God Mode talks to the daemon locally; Claude and ChatGPT
   get tokens that only work through God Mode and that you can revoke from its screen.
 - **Only Claude and ChatGPT can register**, only with their own callback addresses, and only you can
-  sign them in: the code on God Mode's screen works once, for five minutes and five tries.
+  sign them in: with **Allow** in a browser God Mode's Connect opened (once, within ten minutes), or
+  with the code on God Mode's screen (once, for five minutes and five tries).
 - **Tokens are kept on the Mac as hashes.** An access token lasts an hour; a refresh token is spent on
   use, and one that comes back signs that connection out.
 - **Cloudflare carries the traffic** and decrypts it at its edge, as every Cloudflare proxy does;

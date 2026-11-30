@@ -23,12 +23,12 @@ flowchart LR
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Screen | `client/home.tsx`, `index.client.tsx` | The sidebar row and the screen: the address, Connect Claude, Connect ChatGPT, the voice button switch. |
+| Screen | `client/home.tsx`, `index.client.tsx` | The sidebar row and the screen: the address, a row per Claude and ChatGPT account, Connect for each assistant, the voice buttons. |
 | Plugin server | `index.server.ts` | Starts the gateway and the tunnel with the plugin and answers the screen's RPCs. |
-| Gateway | `server/gateway/http.ts`, `service.ts` | HTTP on 127.0.0.1:47860: OAuth discovery and endpoints, the sign-in page, `/mcp`. |
-| OAuth | `server/gateway/oauth.ts` | Registrations, the sign-in code, tokens (stored as hashes), refresh rotation, connections. |
+| Gateway | `server/gateway/http.ts`, `service.ts` | HTTP on 127.0.0.1:47860: OAuth discovery and endpoints, the link Connect opens, the sign-in page, `/mcp`. |
+| OAuth | `server/gateway/oauth.ts` | Registrations, the links from Connect and the browsers they signed in, the sign-in code, tokens (stored as hashes), refresh rotation, named connections. |
 | Call log | `server/gateway/calllog.ts` | One JSON line per tool call in `~/.paseo/god-mode/calls.jsonl`, read by `get_logs`. |
-| Tunnel | `server/tunnel/cloudflared.ts` | Installs `cloudflared`, signs in, creates the tunnel and its hostname, keeps it running. |
+| Tunnel | `server/tunnel/cloudflared.ts` | Installs `cloudflared`, signs in, creates the tunnel and its hostname, keeps it running until Disconnect. |
 | Tools and rules | `server/core/mcp.mjs` | Instructions, tool metadata, dispatch, deadlines, logging hooks. |
 | Paseo operations | `server/core/paseo.mjs`, `local.mjs` | One local connection per call: chats, turns, activity, images, writes, models, slash commands, plugins. |
 | Plugin contract | `server/core/capabilities.mjs` | Checks `meta.describe` answers, resolves names, checks arguments, trims answers, signs confirmations. |
@@ -49,22 +49,29 @@ sequenceDiagram
     participant G as Gateway
     participant U as You
     participant S as God Mode's screen
+    U->>S: Connect: the address is copied, a code appears
+    U->>G: the browser opens the link: a cookie for one connection
+    G-->>U: on to the assistant (Claude: its add-connector dialog, filled in)
+    U->>A: add the connector
     A->>G: POST /mcp (no token)
     G-->>A: 401 + where the OAuth metadata is
     A->>G: protected resource and authorization server metadata
     A->>G: POST /register (its own callback only)
-    U->>S: Connect: the address is copied, a code appears
-    A->>U: sign-in page from the gateway (in a browser)
-    U->>G: the code from the screen
+    A->>U: sign-in page from the gateway (in that browser)
+    U->>G: Allow (in another browser: the code from the screen)
     G-->>A: back to the assistant's callback with an authorization code
     A->>G: POST /token (code + PKCE verifier)
     G-->>A: access token (1 h) and refresh token
 ```
 
 - Registration is accepted only with Claude's (`claude.ai`, `claude.com`) or ChatGPT's (`chatgpt.com`,
-  `chat.openai.com`) callbacks, and the callback names the connection: Claude or ChatGPT.
-- The code is 8 digits, appears when the user presses Connect, works once, for five minutes and five
-  tries. Without a code nobody can sign in.
+  `chat.openai.com`) callbacks, at their exact paths, and the callback names the connection: Claude or
+  ChatGPT.
+- The link from Connect works once and for ten minutes; the browser it opened can approve one
+  connection with Allow for ten minutes. Any other browser needs the code: 8 digits, shown under
+  Connect once such a page asks for it, good once, for five minutes and five tries. Without either nobody can sign in.
+- Each account is one registration and one sign-in, named Claude, Claude 2… on the screen; a new
+  sign-in of the same registration replaces the old one.
 - The assistant refreshes its token by itself; a refresh token is spent on use, and one that comes
   back revokes everything issued from that sign-in.
 
