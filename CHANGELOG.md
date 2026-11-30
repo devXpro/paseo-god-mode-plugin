@@ -6,7 +6,11 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
-## [Unreleased]
+## [1.2.0] - 2026-11-30
+
+Claude and ChatGPT connect with one **Allow** instead of a code, as many accounts of each as you like,
+and the address can be disconnected and set up again on another domain or Cloudflare account. God Mode
+also runs on a Linux Paseo daemon now, and has a Claude voice button beside the ChatGPT one.
 
 ### Added
 
