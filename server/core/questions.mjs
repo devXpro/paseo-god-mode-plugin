@@ -151,6 +151,33 @@ export function fillAnswers(questions, given) {
 
 // ---- read_approval and answer_questions ------------------------------------------------------------
 
+// Allowing a request runs all of it, so all of it is read out first: its detail and its input, every
+// field Paseo gives (the tool and its title and description, the command and its directory and flags,
+// a file's new content or diff, the whole plan, a tool's arguments), not a summary. answer_approval's confirmation binds exactly this.
+export const APPROVAL_CONTENT_MAX = 6000;
+
+export function approvalContent(permission) {
+  const sorted = (value) =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value && typeof value === "object"
+        ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]))
+        : value;
+  return JSON.stringify(
+    sorted({
+      tool: permission.name ?? null,
+      title: permission.title ?? null,
+      description: permission.description ?? null,
+      detail: permission.detail ?? null,
+      input: permission.input ?? null,
+      // Allowing presses the first allow button Paseo shows ("Allow", "Always allow", "Implement").
+      allow_button: (permission.actions ?? []).find((a) => a.behavior === "allow")?.label ?? null,
+    }),
+    null,
+    1,
+  );
+}
+
 // The whole of what a request asks to approve, where its line says less: a plan, a command. Null for
 // the rest.
 function requestFull(permission) {
@@ -163,8 +190,13 @@ function requestFull(permission) {
 export function requestData(permission, n) {
   const questions = permission.kind === "question" ? parseQuestions(permission.input) : null;
   const why = permission.kind === "question" ? cannotFill(permission, questions) : null;
-  const what = describePermission(permission, 300);
-  // Only where its line does not already say all of it.
+  // A request too long to read out whole is not allowed through God Mode: the user allows it in Paseo.
+  const content = permission.kind !== "question" ? approvalContent(permission) : null;
+  const tooLong = content !== null && content.length > APPROVAL_CONTENT_MAX;
+  // A request answer_approval takes comes whole: allowing it runs all of it, so the user hears all of
+  // it, never a shortened command. One the user allows in Paseo needs no more than its line, and a
+  // page of the plan or command to read from.
+  const what = describePermission(permission, permission.kind === "question" || tooLong ? 300 : Infinity);
   const full = requestFull(permission);
   const page = full === null || what.includes(full.trim()) ? null : messageWindow(full, { mode: "head", size: MESSAGE_PAGE });
   return {
@@ -174,35 +206,45 @@ export function requestData(permission, n) {
     what,
     // A page of it, as much as one answer carries; a longer one says so.
     ...(page ? { text: page.text, text_chars: charCount(full), text_truncated: page.end < page.total } : {}),
-    answer_with: permission.kind !== "question" ? "answer_approval" : why ? "paseo" : "answer_questions",
+    answer_with: permission.kind !== "question" ? (tooLong ? "paseo" : "answer_approval") : why ? "paseo" : "answer_questions",
     ...(why ? { why } : {}),
+    ...(tooLong ? { why: "it is too long to read out whole: allow it in Paseo (deny works here)" } : {}),
+    ...(content !== null && !tooLong ? { content } : {}),
     ...(questions ? { questions: questions.map(questionData) } : {}),
     ...(permission.actions?.length ? { actions: permission.actions.map((a) => ({ label: a.label, behavior: a.behavior })) } : {}),
   };
 }
 
-function requestLines(permission, n) {
-  const data = requestData(permission, n);
+function requestLines(permission, n, given) {
+  const data = given ?? requestData(permission, n);
   const head = `Request ${n}: ${data.what}`;
   if (data.answer_with === "answer_approval") {
-    if (data.text === undefined) return [`${head} (allow or deny with answer_approval)`];
+    const brackets = ` [request ${data.id}]${data.confirmation ? ` [confirmation ${data.confirmation}]` : ""}`;
+    return [`${head}${brackets} (allow or deny with answer_approval). All it runs:`, data.content];
+  }
+  if (data.answer_with === "paseo") {
+    const line = permission.kind === "question" ? `${head}. God Mode cannot answer it: ${data.why}; the user answers it in Paseo.` : `${head}. ${data.why}.`;
+    if (data.text === undefined) return [line];
     const name = data.kind === "plan" ? "The plan" : "The command";
     const cut = data.text_truncated
       ? ` (the first ${charCount(data.text)} of its ${data.text_chars} characters; read_chat view commands gives its call's id, and read_message reads it whole)`
       : "";
-    return [`${head} (allow or deny with answer_approval). ${name}${cut}:`, data.text];
+    return [line, `${name}${cut}:`, data.text];
   }
-  if (data.answer_with === "paseo") return [`${head}. God Mode cannot answer it: ${data.why}; the user answers it in Paseo.`];
   return [`${head} [request ${data.id}]. Questions:`, ...parseQuestions(permission.input).flatMap(questionLines)];
 }
 
 // read_approval's answer: every request the chat waits on, questions and options in full.
-export function approvalResult(chat, now = Date.now()) {
-  const data = { chat: chatData(chat, now), requests: chat.permissions.map((p, i) => requestData(p, i + 1)) };
+// `requests` are the requests as read_approval gives them where they carry confirmations.
+export function approvalResult(chat, now = Date.now(), requests = null) {
+  const data = { chat: chatData(chat, now), requests: requests ?? chat.permissions.map((p, i) => requestData(p, i + 1)) };
   if (chat.permissions.length === 0) {
     return { text: `${chatLine(chat, now)}\nIt waits on no request. If the agent asked a question in its text, answer it with send_message.`, data };
   }
-  const lines = [chatLine(chat, now), ...chat.permissions.flatMap((p, i) => requestLines(p, i + 1))];
+  const lines = [chatLine(chat, now), ...chat.permissions.flatMap((p, i) => requestLines(p, i + 1, data.requests[i]))];
+  if (data.requests.some((r) => r.answer_with === "answer_approval")) {
+    lines.push("Before allowing a request, tell the user all it runs, as given here, never a shortened command; then allow it with answer_approval, its id and its confirmation.");
+  }
   if (data.requests.some((r) => r.answer_with === "answer_questions")) {
     lines.push("Read each question and its options to the user. Send only the options they choose, every question answered, with answer_questions; never choose for them, not even the recommended option.");
   }

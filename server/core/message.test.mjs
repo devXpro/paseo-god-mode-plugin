@@ -807,7 +807,9 @@ test("read_approval: a plan waiting for approval comes whole, a long command too
   const [planned, long, short] = read.data.requests;
   assert.equal(planned.what, "plan: План: напоминания только для чтения", "its line, as before");
   assert.deepEqual([planned.text, planned.text_chars, planned.text_truncated], [plan, charCount(plan), false], "and now the plan itself");
-  assert.ok(read.text.includes(`The plan:\n${plan}\n`));
+  // The plan is what answer_approval's content gives (a request answer_approval takes comes whole), the
+  // text above is the same plan to page through.
+  assert.ok(read.text.includes(JSON.stringify(plan).slice(1, -1)), "the whole plan is read out");
   assert.deepEqual([long.text_chars, long.text_truncated, charCount(long.text)], [9000, true, MESSAGE_PAGE]);
   assert.match(read.text, /The command \(the first 6000 of its 9000 characters; read_chat view commands gives its call's id, and read_message reads it whole\):\n/);
   assert.deepEqual([short.what, short.text], ["run: npm publish", undefined], "a line that says it all gets nothing more");

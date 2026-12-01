@@ -144,7 +144,7 @@ const send = (daemon, chatRef, extra = {}) => sendMessageOn(daemon, { chat: chat
 // Every tool that takes a chat, by the operation behind it.
 const WRITES = {
   send_message: (daemon, ref) => send(daemon, ref),
-  answer_approval: (daemon, ref) => answerApprovalOn(daemon, { chat: ref, decision: "allow" }),
+  answer_approval: (daemon, ref) => answerApprovalOn(daemon, { chat: ref, decision: "allow", request: "perm-1", secret: "s" }),
   answer_questions: (daemon, ref) => answerQuestionsOn(daemon, { chat: ref, request: "perm-1", answers: [{ question: "1", options: ["1"] }] }),
   stop_chat: (daemon, ref) => stopChatOn(daemon, { chat: ref }),
   archive_chat: (daemon, ref) => archiveChatOn(daemon, { chat: ref }),
@@ -219,10 +219,12 @@ test("reads take the only chat at work among equals and say so; among idle equal
 test("by id a write reaches its chat whatever shares its name, and acts on its state now", async () => {
   const both = () => fakeDaemon([IDLE_TWIN, BUSY_TWIN]);
   let daemon = both();
-  await answerApprovalOn(daemon, { chat: BUSY_TWIN.id, decision: "allow" });
+  const asked = await answerApprovalOn(daemon, { chat: BUSY_TWIN.id, decision: "allow", request: "perm-1", secret: "s" });
+  assert.deepEqual(daemon.log.answered, [], "allow takes the request's confirmation first");
+  await answerApprovalOn(daemon, { chat: BUSY_TWIN.id, decision: "allow", request: "perm-1", confirmation: asked.data.confirmation, secret: "s" });
   assert.deepEqual(daemon.log.answered, [{ id: BUSY_TWIN.id, permissionId: "perm-1", behavior: "allow" }]);
   daemon = both();
-  const none = await answerApprovalOn(daemon, { chat: IDLE_TWIN.id, decision: "allow" });
+  const none = await answerApprovalOn(daemon, { chat: IDLE_TWIN.id, decision: "allow", request: "perm-1", secret: "s" });
   assert.equal(none.data.done, false, "nothing waits in the idle one: nothing is allowed, and not in its twin");
   assert.deepEqual(daemon.log.answered, []);
   daemon = both();

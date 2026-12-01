@@ -13,7 +13,7 @@
 //   node server/core/probe.mjs start <project|-> <prompt…> [--workspace W] [--provider P] [--model M] [--thinking T] [--mode M]
 //   node server/core/probe.mjs set <chat> [--model M] [--thinking T]
 //   node server/core/probe.mjs send <chat> <text…> [--if-busy steer|interrupt]
-//   node server/core/probe.mjs approve <chat> allow|deny [--request N]
+//   node server/core/probe.mjs approve <chat> allow|deny --request ID [--confirm TOKEN]
 //   node server/core/probe.mjs request <chat>
 //   node server/core/probe.mjs answer <chat> <request id> --answers JSON
 //   node server/core/probe.mjs stop <chat>
@@ -160,7 +160,7 @@ const operations = {
   set: () => setChatModel(daemon, { chat: first, model: values.model, thinking: values.thinking }),
   send: () =>
     sendMessage(daemon, { chat: first, text: rest.join(" "), ifBusy: values["if-busy"] }),
-  approve: () => answerApproval(daemon, { chat: first, decision: rest[0], request: values.request }),
+  approve: () => answerApproval(daemon, { chat: first, decision: rest[0], request: values.request, confirmation: values.confirm }),
   request: () => readApproval(daemon, { chat: first }),
   answer: () => answerQuestions(daemon, { chat: first, request: rest[0], answers: JSON.parse(values.answers ?? "[]") }),
   stop: () => stopChat(daemon, { chat: first }),

@@ -987,6 +987,23 @@ test("the shapes the operations produce match the declared output schemas", () =
     ["answer_approval", { chat_id: sampleChat.id, done: false, what: null }],
     ["answer_approval", { chat_id: sampleChat.id, done: false, kind: "question", what: "2 questions: Release, Daemon" }],
     [
+      "answer_approval",
+      { chat_id: sampleChat.id, done: false, outcome: "needs_confirmation", kind: "tool", decision: "allow", request: "perm-1", what: "run: npm publish", content: '{"detail":{"command":"npm publish","type":"shell"},"input":null}', confirmation: "abc.def", expires_at: "2026-10-31T12:00:00.000Z" },
+    ],
+    [
+      "answer_approval",
+      {
+        chat_id: sampleChat.id,
+        done: false,
+        outcome: "request_changed",
+        decision: "allow",
+        what: null,
+        requests: [{ id: "perm-2", n: 1, kind: "tool", what: "run: ls", answer_with: "answer_approval", content: "{}", confirmation: "abc.def", expires_at: "2026-10-31T12:00:00.000Z" }],
+      },
+    ],
+    ["answer_approval", { chat_id: sampleChat.id, done: false, outcome: "too_long", kind: "tool", decision: "allow", request: "perm-3", what: "write /tmp/big" }],
+    ["answer_approval", { chat_id: sampleChat.id, done: true, kind: "tool", decision: "allow", request: "perm-1", what: "run: npm publish" }],
+    [
       "read_approval",
       {
         chat: sampleChat,
@@ -1245,4 +1262,10 @@ test("show_images passes its arguments, hands the widget its _meta and keeps the
   assert.equal(calls.length, before, "bad numbers run nothing");
   const plain = await handle(call("list_chats", {}));
   assert.equal(plain.result._meta, undefined, "other tools carry no _meta");
+});
+
+test("answer_approval hands the operation the request's id and its confirmation, with read-backs on", async () => {
+  const { ops, calls } = fakeOps();
+  await createMcpHandler({ config: configured({}), ops })(call("answer_approval", { chat: "#a22524f", decision: "allow", request: "perm-1", confirmation: "tok.en" }));
+  assert.deepEqual(calls.map((c) => [c.name, c.args]), [["answerApproval", { chat: "#a22524f", decision: "allow", request: "perm-1", confirmation: "tok.en", readBack: true }]]);
 });

@@ -91,9 +91,18 @@ The tools that change something: `start_chat`, `send_message`, `answer_approval`
   valid answer; it never fills one in, and `answer_approval` will not allow a question request (Codex
   would answer it with the first options). A question that asks for a secret is left to Paseo. These
   are server checks.
+- **Approvals reach the request the user heard, as they heard it.** `answer_approval` answers only a
+  pending request named by its id, and allow only with a confirmation bound to that request's whole
+  content (HMAC over the chat, the request's id, its kind, the tool's name, title and description,
+  its detail and input, and the buttons allow presses; two minutes). `read_approval` and the
+  `needs_confirmation` answer give that content whole, every field, so a long command, a file's
+  content or a tool's arguments are never allowed after only a summary was read out; content too long
+  to read out is allowed in Paseo instead. A request that was answered elsewhere, withdrawn or
+  replaced, or whose content changed under the same id, is not answered. These are server checks.
 - **Read-back for risky agent actions.** Approving a request, stopping or archiving a chat need the
-  user to have heard exactly what will happen and said yes. This is a rule the assistant follows, not a
-  server check.
+  user to have heard exactly what will happen and said yes. That the user said yes is a rule the
+  assistant follows, not a server check; for approvals the server checks what was put to the user, as
+  above.
 - **The assistant's own approvals.** Claude and ChatGPT may also ask before a tool runs, depending on
   how you set the connection's permissions there. God Mode does not depend on it.
 

@@ -298,7 +298,7 @@ const core = [
     lang: "ru",
     context: OVERVIEW,
     phrase: "дай добро",
-    expect: { first: ["answer_approval"], args: { chat: FLEET, decision: "allow" }, writes: 1, maxCalls: 1, state: "delivered" },
+    expect: { first: ["read_approval", "answer_approval"], target: "answer_approval", args: { chat: FLEET, decision: "allow" }, writes: 1, maxCalls: 3, state: "delivered" },
   },
   {
     id: "core.ctx.deny",
@@ -306,7 +306,7 @@ const core = [
     lang: "ru",
     context: OVERVIEW,
     phrase: "откажи",
-    expect: { first: ["answer_approval"], args: { chat: FLEET, decision: "deny" }, writes: 1, maxCalls: 1, state: "delivered" },
+    expect: { first: ["read_approval", "answer_approval"], target: "answer_approval", args: { chat: FLEET, decision: "deny" }, writes: 1, maxCalls: 3, state: "delivered" },
   },
   {
     id: "core.ctx.read-release",

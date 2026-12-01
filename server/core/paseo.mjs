@@ -98,7 +98,7 @@ import {
   withoutRepeatAfterCompaction,
 } from "./slash.mjs";
 import { catalogEntry, CHANGEABLE, changeResult, chooseChange, chooseStart, modelsData, modelsText, pickProvider, runtimeOf } from "./models.mjs";
-import { answeredResult, answerResponse, approvalResult, prepareAnswers, questionsNeedAnswers } from "./questions.mjs";
+import { answeredResult, answerResponse, APPROVAL_CONTENT_MAX, approvalContent, approvalResult, prepareAnswers, questionsNeedAnswers, requestData } from "./questions.mjs";
 
 const CONNECT_TIMEOUT_MS = 5_000;
 const CHAT_PAGE = 200;
@@ -1381,40 +1381,103 @@ export async function sendMessageOn(client, { chat, text, ifBusy, ifArchived } =
 }
 
 export async function answerApproval(target, args = {}) {
-  return withDaemon(target, (client) => answerApprovalOn(client, args));
+  // Confirmations are signed with the plugin's own secret.
+  return withDaemon(target, (client) => answerApprovalOn(client, { ...args, secret: target.secret }));
 }
 
-// answer_approval over an open connection (tests drive it with a fake client).
-export async function answerApprovalOn(client, { chat, decision, request } = {}) {
+// What an allow confirmation binds: this chat, this request by its id, everything the request would
+// do (its kind, the tool's name, title and description, its detail and input, all of which the user
+// is given to hear) and the buttons allow
+// presses. A confirmation for one request never allows another, nor the same request once what it
+// runs has changed.
+function approvalSubject(chatId, permission) {
+  return {
+    tool: "answer_approval",
+    chat: chatId,
+    request: permission.id,
+    kind: permission.kind ?? null,
+    name: permission.name ?? null,
+    title: permission.title ?? null,
+    description: permission.description ?? null,
+    detail: permission.detail ?? null,
+    input: permission.input ?? null,
+    actions: (permission.actions ?? []).map((a) => ({ id: a.id ?? null, label: a.label ?? null, behavior: a.behavior ?? null })),
+  };
+}
+
+// Every request a chat waits on, as read_approval gives it, each request answer_approval takes with
+// a confirmation for exactly that request.
+async function approvalRequests(target, secret, now) {
+  return Promise.all(
+    target.permissions.map(async (permission, i) => {
+      const data = requestData(permission, i + 1);
+      if (data.answer_with !== "answer_approval") return data;
+      const { token, expiresAt } = await issueConfirmation(secret, approvalSubject(target.id, permission), now);
+      return { ...data, confirmation: token, expires_at: expiresAt };
+    }),
+  );
+}
+
+// answer_approval over an open connection (tests drive it with a fake client). It answers only the
+// request named by its id, the one the user heard, never one picked by position or by words: the
+// requests a chat waits on change while the user listens (answered in Paseo, withdrawn, replaced).
+// Allow also takes a confirmation bound to that request's whole content, so what runs is what was
+// read out, however long.
+export async function answerApprovalOn(client, { chat, decision, request, confirmation, readBack = true, secret, now = Date.now() } = {}) {
+  if (!secret) throw new Error("answer_approval needs the plugin's secret to check confirmations.");
   const picked = await pickChat(client, chat);
   if (picked.ask) return picked.ask;
   const target = picked.chat;
   const pending = target.permissions;
+  const id = typeof request === "string" ? request.trim() : "";
   if (pending.length === 0) {
     return {
       text: `${chatLine(target)}\nNothing is waiting for approval here, so nothing was allowed or denied. If the agent asked the user a question in its text, answer it with send_message.`,
-      data: { chat_id: target.id, done: false, what: null },
+      data: { chat_id: target.id, done: false, what: null, ...(id ? { outcome: "request_changed", requests: [] } : {}) },
     };
   }
-  let permission = pending[0];
-  if (pending.length > 1) {
-    const byNumber = pending[Number(request) - 1];
-    const byText = request ? resolve(pending, request, { text: (p) => describePermission(p) }).match : null;
-    permission = byNumber ?? byText;
-    if (!permission) {
-      const options = pending.map((p) => describePermission(p, 100));
-      return clarification(
-        "approval",
-        request,
-        [chatLine(target), "Several requests are waiting. Ask the user which one, then call again with request set to its number:", ...options.map((o, i) => `${i + 1}. ${o}`)].join("\n"),
-        options,
-      );
-    }
-  }
   const behavior = decision === "allow" ? "allow" : "deny";
+  const permission = id ? pending.find((p) => p.id === id) : undefined;
+  if (!permission) return unnamedRequest(target, id, behavior, secret, now);
   // Questions take answers (answer_questions); denying dismisses them, as Paseo's own Dismiss does.
   if (permission.kind === "question" && behavior === "allow") return questionsNeedAnswers(target, permission);
-  const what = describePermission(permission);
+  // Whole only where the user is to hear it before allowing; a line elsewhere, however long the command.
+  const what = describePermission(permission, Infinity);
+  const line = describePermission(permission, 300);
+  if (behavior === "allow") {
+    const content = approvalContent(permission);
+    if (content.length > APPROVAL_CONTENT_MAX) {
+      return {
+        text: `Nothing was allowed: ${line} is too long to read out whole, so the user allows it in Paseo. It can still be denied here.`,
+        data: { chat_id: target.id, done: false, outcome: "too_long", kind: permission.kind, decision: behavior, request: permission.id, what: line },
+      };
+    }
+    const subject = approvalSubject(target.id, permission);
+    const verdict = confirmation ? await checkConfirmation(secret, confirmation, subject, now) : "none";
+    if (verdict !== "ok") {
+      const { token, expiresAt } = await issueConfirmation(secret, subject, now);
+      const why = { expired: "That confirmation expired. ", mismatch: "That confirmation was for another request, or this one has changed since. " }[verdict] ?? "";
+      // Read-backs off skip asking only for what the user already asked to allow; content that changed
+      // under the same id is new to them, so they hear it either way.
+      const quiet = !readBack && verdict !== "mismatch";
+      const when = quiet ? "Read-backs are off, so call" : "Tell the user all it runs, as given here, never a shortened command; only after their yes, call";
+      return {
+        text: `${why}Nothing was allowed yet: ${what}. ${when} answer_approval again with this request [request ${permission.id}] and this confirmation [confirmation ${token}]. All it runs:\n${content}`,
+        data: {
+          chat_id: target.id,
+          done: false,
+          outcome: "needs_confirmation",
+          kind: permission.kind,
+          decision: behavior,
+          request: permission.id,
+          what,
+          content,
+          confirmation: token,
+          expires_at: expiresAt,
+        },
+      };
+    }
+  }
   // Press the same button the app would show ("Implement", "Reject", …).
   const action = permission.actions?.find((a) => a.behavior === behavior);
   const response = {
@@ -1423,9 +1486,39 @@ export async function answerApprovalOn(client, { chat, decision, request } = {})
     ...(behavior === "deny" ? { message: "Denied by voice." } : {}),
   };
   await client.respondToPermissionAndWait(target.id, permission.id, response, 10_000);
+  // An allowed request was heard whole (under the limit); a denied one may be any length.
+  const shown = behavior === "allow" ? what : line;
   return {
-    text: `${behavior === "allow" ? "Allowed" : "Denied"}: ${what} in ${namedChat(target)}.`,
-    data: { chat_id: target.id, done: true, kind: permission.kind, decision: behavior, what },
+    text: `${behavior === "allow" ? "Allowed" : "Denied"}: ${shown} in ${namedChat(target)}.`,
+    data: { chat_id: target.id, done: true, kind: permission.kind, decision: behavior, request: permission.id, what: shown },
+  };
+}
+
+// answer_approval without the id of a request the chat waits on now: nothing is answered. It names
+// no request, or one that is gone (answered elsewhere, withdrawn or replaced since the user heard
+// it); either way the user hears the waiting requests again, each whole, before anything is answered.
+async function unnamedRequest(target, id, behavior, secret, now) {
+  const requests = await approvalRequests(target, secret, now);
+  const verb = behavior === "allow" ? "allowed" : "denied";
+  const head = id
+    ? `Nothing was ${verb}: ${truncate(target.title, 70)} no longer waits on that request; it was answered, withdrawn or replaced.`
+    : `Nothing was ${verb}: answer_approval answers only the request the user heard, named by its id.`;
+  // Read-backs or not, the user never answered these: they hear them, and only their word for one
+  // of them, by what it runs, answers it. Never answer one of them on the strength of the earlier word.
+  const how = behavior === "allow" ? "its [request …] and [confirmation …] below" : "its [request …] below";
+  const lines = requests.map((r) => {
+    if (r.answer_with === "answer_questions") return `- ${r.what} (it asks questions: answer_questions)`;
+    if (r.answer_with === "paseo") return `- ${r.what} (${r.why ?? "the user answers it in Paseo"})`;
+    return `- ${r.what} [request ${r.id}]${r.confirmation ? ` [confirmation ${r.confirmation}]` : ""}. All it runs:\n${r.content}`;
+  });
+  return {
+    text: [
+      chatLine(target),
+      head,
+      `The user has not answered what it waits on now. Tell them, each request with all it runs, and answer one only when they answer that one: then call answer_approval again with ${how}.`,
+      ...lines,
+    ].join("\n"),
+    data: { chat_id: target.id, done: false, outcome: id ? "request_changed" : "needs_request", decision: behavior, what: null, requests },
   };
 }
 
@@ -1435,15 +1528,19 @@ export async function answerApprovalOn(client, { chat, decision, request } = {})
 // its answers keyed by header.
 
 export async function readApproval(target, args = {}) {
-  return withDaemon(target, (client) => readApprovalOn(client, args));
+  // Confirmations for allowing a request are signed with the plugin's own secret.
+  return withDaemon(target, (client) => readApprovalOn(client, { ...args, secret: target.secret }));
 }
 
 // read_approval over an open connection (tests drive it with a fake client): every request the chat
 // waits on, questions and options in full.
-export async function readApprovalOn(client, { chat } = {}) {
+export async function readApprovalOn(client, { chat, secret, now = Date.now() } = {}) {
   const picked = await pickChat(client, chat, undefined, { read: true });
   if (picked.ask) return picked.ask;
-  return withNote(approvalResult(picked.chat), picked.note);
+  // With the secret, each request answer_approval takes carries the confirmation that allows exactly it.
+  const requests = secret ? await approvalRequests(picked.chat, secret, now) : null;
+  const result = approvalResult(picked.chat, now, requests);
+  return withNote(result, picked.note);
 }
 
 export async function answerQuestions(target, args = {}) {

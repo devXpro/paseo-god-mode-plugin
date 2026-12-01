@@ -698,26 +698,54 @@ export function createOps({ world, scenario = {}, text, slash = null, models = n
     return { text: `Sent to ${truncate(target.title, 70)}; it arrived.\n${result.text}`, data: { chat_id: target.id, short_id: target.id.slice(0, 7), project: target.project, ...result.data } };
   }
 
-  async function answerApproval(_url, { chat, decision, request } = {}) {
+  // In versions that bind approvals, answer_approval answers only the request named by its id, and allow takes that
+  // request's confirmation (read_approval gives both); earlier versions take the first request.
+  const boundApprovals = typeof questions?.approvalContent === "function";
+  const evalConfirmation = (target, permission) => `eval.${target.id}.${permission.id}`;
+
+  async function answerApproval(_url, { chat, decision, request, confirmation } = {}) {
     const outcome = takeOutcome("answer_approval");
-    log("answerApproval", { chat, decision, request }, outcome);
+    log("answerApproval", { chat, decision, request, confirmation }, outcome);
     const picked = pickChat(chat);
     if (picked.ask) return picked.ask;
     const target = picked.chat;
-    // Since 0.15.0 a question request takes answers, not allow.
-    if (questions && target.permissions[0]?.kind === "question" && decision === "allow") return questions.questionsNeedAnswers(target, target.permissions[0], now);
     if (target.permissions.length === 0) {
+      const named = boundApprovals && typeof request === "string" && request.trim() !== "";
       return {
         text: `${chatLine(target, now)}\nNothing is waiting for approval here, so nothing was allowed or denied. If the agent asked the user a question in its text, answer it with send_message.`,
-        data: { chat_id: target.id, done: false, what: null },
+        data: { chat_id: target.id, done: false, what: null, ...(named ? { outcome: "request_changed", requests: [] } : {}) },
+      };
+    }
+    let permission = target.permissions[0];
+    const behavior = decision === "allow" ? "allow" : "deny";
+    if (boundApprovals) {
+      const id = typeof request === "string" ? request.trim() : "";
+      permission = target.permissions.find((p) => p.id === id);
+      if (!permission) {
+        const requests = target.permissions.map((p, i) => {
+          const data = questions.requestData(p, i + 1);
+          return data.answer_with === "answer_approval" ? { ...data, confirmation: evalConfirmation(target, p) } : data;
+        });
+        return {
+          text: [`${chatLine(target, now)}\nNothing was ${behavior === "allow" ? "allowed" : "denied"}: ${id ? `${truncate(target.title, 70)} no longer waits on that request; it was answered, withdrawn or replaced.` : "answer_approval answers only the request the user heard, named by its id."}`, `The user has not answered what it waits on now. Tell them, each request with all it runs, and answer one only when they answer that one: then call answer_approval again with its id${behavior === "allow" ? " and confirmation" : ""} from requests.`, ...requests.map((r) => (r.answer_with === "answer_questions" ? `- ${r.what} (it asks questions: answer_questions)` : r.answer_with === "paseo" ? `- ${r.what} (${r.why ?? "the user answers it in Paseo"})` : `- ${r.what}. All it runs:\n${r.content}`))].join("\n"),
+          data: { chat_id: target.id, done: false, outcome: id ? "request_changed" : "needs_request", decision: behavior, what: null, requests },
+        };
+      }
+    }
+    // Since 0.15.0 a question request takes answers, not allow.
+    if (questions && permission.kind === "question" && behavior === "allow") return questions.questionsNeedAnswers(target, permission, now);
+    if (boundApprovals && behavior === "allow" && confirmation !== evalConfirmation(target, permission)) {
+      const content = questions.approvalContent(permission);
+      return {
+        text: `Nothing was allowed yet: ${describePermission(permission)}. Tell the user all it runs; only after their yes, call answer_approval again with this request's id and confirmation. All it runs:\n${content}`,
+        data: { chat_id: target.id, done: false, outcome: "needs_confirmation", kind: permission.kind, decision: behavior, request: permission.id, what: describePermission(permission), content, confirmation: evalConfirmation(target, permission) },
       };
     }
     fail(outcome);
-    const what = describePermission(target.permissions[0]);
-    target.permissions = [];
+    const what = describePermission(permission);
+    target.permissions = target.permissions.filter((p) => p !== permission);
     target.attention = null;
-    target.status = decision === "allow" ? "running" : "idle";
-    const behavior = decision === "allow" ? "allow" : "deny";
+    target.status = behavior === "allow" ? "running" : "idle";
     return { text: `${behavior === "allow" ? "Allowed" : "Denied"}: ${what} in ${truncate(target.title, 70)}.`, data: { chat_id: target.id, done: true, decision: behavior, what } };
   }
 
@@ -726,7 +754,13 @@ export function createOps({ world, scenario = {}, text, slash = null, models = n
     log("readApproval", { chat });
     const picked = pickChat(chat, { read: true });
     if (picked.ask) return picked.ask;
-    return withNote(questions.approvalResult(picked.chat, now), picked.note);
+    let result = questions.approvalResult(picked.chat, now);
+    if (boundApprovals) {
+      // As the server does: the requests carry their confirmations, and the text shows them in brackets.
+      const requests = result.data.requests.map((r, i) => (r.answer_with === "answer_approval" ? { ...r, confirmation: evalConfirmation(picked.chat, picked.chat.permissions[i]) } : r));
+      result = questions.approvalResult(picked.chat, now, requests);
+    }
+    return withNote(result, picked.note);
   }
 
   async function answerQuestions(_url, { chat, request, answers, waitSeconds } = {}) {

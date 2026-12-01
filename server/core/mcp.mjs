@@ -251,8 +251,8 @@ const QUESTION_OUT = {
 const REQUEST_OUT = {
   type: "object",
   properties: {
-    id: { type: "string", description: "Pass it to answer_questions as request." },
-    n: { type: "integer", description: "Its number among the chat's requests, for answer_approval's request." },
+    id: { type: "string", description: "Pass it as request to answer_questions or answer_approval." },
+    n: { type: "integer", description: "Its number among the chat's requests." },
     kind: { type: "string", enum: ["tool", "plan", "question", "mode", "other"] },
     what: { type: "string" },
     text: { type: "string", description: "kind plan: the plan; a command to run: the command. Only where what does not say all of it." },
@@ -266,6 +266,9 @@ const REQUEST_OUT = {
     why: { type: "string" },
     questions: { type: "array", items: QUESTION_OUT },
     actions: { type: "array", description: "The buttons Paseo shows for it.", items: { type: "object", properties: { label: { type: "string" }, behavior: { type: "string" } } } },
+    content: { type: "string", description: "For a request answer_approval takes: all it runs (the tool, its detail and input, every field, and the button allowing presses). Allowing runs all of it, so the user hears it, not a shortened what." },
+    confirmation: { type: "string", description: "For a request answer_approval takes: pass it with the id to allow exactly this request, after the user heard all of it." },
+    expires_at: { type: "string", description: "When the confirmation expires; after that, read the request again." },
   },
 };
 
@@ -814,7 +817,7 @@ export const TOOLS = [
   {
     name: "read_approval",
     description:
-      'Use this when a chat waits for the user (its state says "waiting for an answer" or "waiting for approval") and the user asks what it asks or wants ("what does it ask?", "read me the options"), and before answering an agent\'s questions. One call returns every request the chat waits on, each with its id and the tool that answers it; a request that asks questions (Claude\'s AskUserQuestion, Codex\'s questions) comes with every question: its header and text, whether several options can be chosen or the user may answer in their own words, and its numbered options, the recommended one marked. Read the questions and their options to the user, then send what they choose with answer_questions; a plain request is allowed or denied with answer_approval.',
+      'Use this when a chat waits for the user (its state says "waiting for an answer" or "waiting for approval") and the user asks what it asks or wants ("what does it ask?", "read me the options"), and before answering an agent\'s questions. One call returns every request the chat waits on, each with its id and the tool that answers it; a request that answer_approval takes comes whole, with the confirmation that allows exactly it; a request that asks questions (Claude\'s AskUserQuestion, Codex\'s questions) comes with every question: its header and text, whether several options can be chosen or the user may answer in their own words, and its numbered options, the recommended one marked. Read the questions and their options to the user, then send what they choose with answer_questions; a plain request is read to the user whole, then allowed or denied with answer_approval, its id and, for allow, its confirmation.',
     inputSchema: { type: "object", properties: { chat: CHAT }, required: ["chat"] },
     outputSchema: object({ chat: CHAT_OUT, note: NOTE, requests: { type: "array", items: REQUEST_OUT } }),
     annotations: readOnly,
@@ -822,22 +825,33 @@ export const TOOLS = [
   {
     name: "answer_approval",
     description:
-      "Use this when a chat is waiting for an approval and the user tells you to allow or deny it. Allowing runs what the agent asked for: if the user has not just heard exactly what that is, say it in one sentence and wait for their yes first; \"allow it\" right after you read it out is that yes. Use the chat id from earlier results. done=false means nothing was answered; never say it was. A request that asks questions (\"waiting for an answer\") takes answers, not allow: read it with read_approval and send the user's choices with answer_questions; deny dismisses it. If nothing is waiting but the agent asked a question in its text (\"translate it?\"), \"allow it\" or \"yes\" answers that question: use send_message.",
+      "Use this when a chat is waiting for an approval and the user tells you to allow or deny it. It answers only the request named by its id (request), the one the user heard: take the id from read_approval or from an earlier answer_approval result. Without an id, or when that request is no longer waiting (answered in Paseo, withdrawn, replaced), nothing is answered and the requests waiting now come back with their ids: read them to the user again. Allowing runs what the agent asked for: if the user has not just heard exactly what that is, all of its content as read_approval gives it, never a shortened command, say it and wait for their yes first; \"allow it\" right after you read it out is that yes. Allow takes the request's confirmation too (from read_approval, or from a needs_confirmation answer that also gives all it runs); it allows only that request with that exact content. A request too long to read out whole (too_long) is allowed in Paseo, not here. Use the chat id from earlier results. done=false means nothing was answered; never say it was. A request that asks questions (\"waiting for an answer\") takes answers, not allow: read it with read_approval and send the user's choices with answer_questions; deny dismisses it. If nothing is waiting but the agent asked a question in its text (\"translate it?\"), \"allow it\" or \"yes\" answers that question: use send_message.",
     inputSchema: {
       type: "object",
       properties: {
         chat: CHAT,
         decision: { type: "string", enum: ["allow", "deny"] },
-        request: { type: "string", description: "Which request, by number or words, when several are waiting." },
+        request: { type: "string", description: "The id of the request the user heard, from read_approval or an earlier answer_approval result." },
+        confirmation: { type: "string", description: "For allow: the request's confirmation, from read_approval or a needs_confirmation answer." },
       },
       required: ["chat", "decision"],
     },
     outputSchema: object({
       chat_id: { type: "string" },
       done: { type: "boolean" },
+      outcome: {
+        type: "string",
+        enum: ["needs_request", "request_changed", "needs_confirmation", "too_long"],
+        description: "Why nothing was answered. needs_request: no request id; request_changed: that request no longer waits; needs_confirmation: allow takes this request's confirmation, after the user heard all of content; too_long: too long to read out whole, the user allows it in Paseo (deny works here).",
+      },
       kind: { type: "string", description: "The request's kind; question: it takes answers, given with answer_questions." },
       decision: { type: "string" },
-      what: nullableString,
+      request: { type: "string", description: "The id of the request answered, or to answer." },
+      what: { ...nullableString, description: "The request in words." },
+      content: { type: "string", description: "needs_confirmation: all the request runs (the tool, its detail and input, every field, and the button allowing presses). Allowing runs all of it, so the user hears it before allowing, not a shortened what." },
+      confirmation: { type: "string", description: "needs_confirmation: pass it with request to allow this request." },
+      expires_at: { type: "string" },
+      requests: { type: "array", description: "needs_request, request_changed: what the chat waits on now.", items: REQUEST_OUT },
     }),
     annotations: write,
   },
@@ -1276,7 +1290,7 @@ async function dispatch(name, args, config, ops, log, caller) {
     case "read_approval":
       return (need("chat") && { invalid: need("chat") }) || ops.readApproval(target, { chat: args.chat });
     case "answer_approval":
-      return (need("chat", "decision") && { invalid: need("chat", "decision") }) || ops.answerApproval(target, { chat: args.chat, decision: args.decision, request: args.request });
+      return (need("chat", "decision") && { invalid: need("chat", "decision") }) || ops.answerApproval(target, { chat: args.chat, decision: args.decision, request: args.request, confirmation: args.confirmation, readBack: config.confirmRisky });
     case "answer_questions":
       if (need("chat", "request")) return { invalid: need("chat", "request") };
       if (!Array.isArray(args.answers) || args.answers.length === 0 || !args.answers.every((a) => a !== null && typeof a === "object" && !Array.isArray(a))) {

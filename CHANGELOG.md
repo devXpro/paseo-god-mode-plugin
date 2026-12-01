@@ -6,6 +6,26 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [Unreleased]
+
+### Security
+
+- `answer_approval` answers only the request the user heard. It takes the request's id
+  (`read_approval` gives it) and answers nothing for a request that is no longer waiting, instead of
+  the first waiting request, a number in the current list or a request matched by words: the list
+  changes while the user listens (answered in Paseo, withdrawn, replaced), so an "allow it" could
+  reach a request nobody read out. Without an id, or with a stale one, the answer is `needs_request`
+  or `request_changed` with the requests waiting now.
+- Allowing takes a confirmation bound to the request's whole content (HMAC over the chat, the request's
+  id, its kind, the tool's name, title and description, its detail and input, and the buttons allow
+  presses; two minutes). `read_approval` gives
+  each request `answer_approval` takes with `content`, all it runs (the tool, the command with its directory
+  and flags, a file's content or diff, the whole plan, a tool's arguments), and its confirmation;
+  without a valid one `answer_approval` answers `needs_confirmation` with that content. A long command
+  or a file's content can no longer be allowed after only a summary was read out, and content changed
+  under the same id allows nothing. Content too long to read out (over 6000 characters) is allowed in
+  Paseo (`too_long`).
+
 ## [1.2.0] - 2026-11-30
 
 Claude and ChatGPT connect with one **Allow** instead of a code, as many accounts of each as you like,

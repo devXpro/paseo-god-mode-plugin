@@ -24,8 +24,8 @@ Kind is taken from the tool's annotations. `*` marks a required argument.
 | `list_models` | read | `provider` | The agent runtimes Paseo can start (Claude, Codex…), each with its models, their thinking levels and its permission modes, from Paseo's own catalog. |
 | `start_chat` | write | `prompt`*, `project`, `workspace`, `provider`, `model`, `thinking`, `mode` | Start one new chat with the task as its first message, like New chat, in a project (with a workspace of its own) or as another tab of a workspace that exists, on the runtime and model asked for, checked against Paseo's catalog first. A project or a workspace is given. |
 | `send_message` | write | `chat`*, `text`*, `if_busy` (steer, interrupt), `if_archived` (restore) | Send one message to an existing chat. |
-| `read_approval` | read | `chat`* | Everything a chat waits on, in full: a request that asks questions comes with every question and its numbered options, the recommended one marked. A plan, or a command longer than its line, comes whole (`text`), up to 6000 characters. |
-| `answer_approval` | write | `chat`*, `decision`* (allow, deny), `request` | Allow or deny what a chat is waiting for; a request that asks questions takes `answer_questions`. |
+| `read_approval` | read | `chat`* | Everything a chat waits on, in full: a request that asks questions comes with every question and its numbered options, the recommended one marked. A request `answer_approval` takes comes whole, every field, with the confirmation that allows exactly it; a plan or command too long for that is read in pages (`text`) and allowed in Paseo. |
+| `answer_approval` | write | `chat`*, `decision`* (allow, deny), `request` (id), `confirmation` | Allow or deny the request the user heard, named by its id; allow takes that request's confirmation. A request that asks questions takes `answer_questions`. |
 | `answer_questions` | write | `chat`*, `request`*, `answers`* (`question`, `options`, `text`) | Send the user's answers to the questions a chat asks (Claude's AskUserQuestion, Codex's questions), the way Paseo's question form does. |
 | `stop_chat` | write, destructive | `chat`* | Stop what a chat is doing now. |
 | `archive_chat` | write, destructive | `chat`* | Archive a chat that is not working; a new message brings it back. |
@@ -119,6 +119,20 @@ Kind is taken from the tool's annotations. `*` marks a required argument.
   name and an unknown `workspace_id` change nothing either. No read-back: one more call undoes it.
   Which chat is open on a screen is not known to God Mode (Paseo keeps it for its notifications and
   gives it to no client), so "the chat I have open" needs its name.
+- **Approvals.** `answer_approval` answers only the request named by its id (`read_approval` gives
+  it), never one picked by position or by words: what a chat waits on changes while the user listens
+  (answered in Paseo, withdrawn, replaced). Without an id, or with one that no longer waits, nothing
+  is answered and the answer is `needs_request` or `request_changed` with the requests waiting now.
+  Allowing runs all of a request, so `read_approval` gives each request `answer_approval` takes with
+  `content`: the tool with its title and description, its detail and input, every field Paseo gives,
+  and the button allowing presses (the command with its directory and flags, a file's new content or
+  diff, the whole plan, a tool's arguments), not just the one-line `what`. Allow takes a
+  confirmation: an HMAC token, keyed from the plugin's own secret, over the chat, the request's id and its
+  kind, that content and the buttons allow presses, valid for two minutes. Without a valid one the
+  answer is `needs_confirmation` with the content and a new confirmation, and nothing is allowed; a
+  confirmation for other content (changed under the same id), another request or another chat, or an
+  expired one, allows nothing either. A request whose content is too long to read out whole (over
+  6000 characters) is allowed in Paseo, not here (`too_long`); it can still be denied by its id.
 - **Questions an agent asks.** Claude's AskUserQuestion and Codex's questions (request_user_input,
   and its asynchronous ones) wait in Paseo as a request of kind `question`, and such a chat reads as
   "waiting for an answer". `read_approval` gives the request's id and every question: its number and
