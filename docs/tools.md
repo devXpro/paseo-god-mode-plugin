@@ -27,16 +27,16 @@ Kind is taken from the tool's annotations. `*` marks a required argument.
 | `read_approval` | read | `chat`* | Everything a chat waits on, in full: a request that asks questions comes with every question and its numbered options, the recommended one marked. A plan, or a command longer than its line, comes whole (`text`), up to 6000 characters. |
 | `answer_approval` | write | `chat`*, `decision`* (allow, deny), `request` | Allow or deny what a chat is waiting for; a request that asks questions takes `answer_questions`. |
 | `answer_questions` | write | `chat`*, `request`*, `answers`* (`question`, `options`, `text`) | Send the user's answers to the questions a chat asks (Claude's AskUserQuestion, Codex's questions), the way Paseo's question form does. |
-| `stop_chat` | write, destructive | `chat`* | Stop what a chat is doing now. |
-| `archive_chat` | write, destructive | `chat`* | Archive a chat that is not working; a new message brings it back. |
+| `stop_chat` | write | `chat`* | Stop what a chat is doing now. |
+| `archive_chat` | write | `chat`* | Archive a chat that is not working; a new message brings it back. |
 | `pin_chat` | write, idempotent | `action`* (pin, unpin), `chat`, `workspace_id` | Pin or unpin a chat's row in Paseo's sidebar; a row with no chat by its name or `workspace_id`. |
 | `rename_chat` | write, idempotent | `chat`*, `new_name`* | Rename a chat: its tab and its name in the chat lists. Not the label of its sidebar row, which is the workspace's name. |
 | `rename_workspace` | write, idempotent | `workspace`*, `new_name`* | Rename a workspace, a row of Paseo's sidebar, by its `workspace_id` or its name: the label in the Pinned section changes, the pin stays, and its chats stay with their own names. |
 | `set_chat_model` | write, idempotent | `chat`*, `model`, `thinking` | Change the model and the thinking level (effort) of a chat that exists, in that chat: its history stays and no new chat starts. |
 | `list_slash_commands` | read | `chat`*, `query`, `limit` | A chat's slash commands, each with what it does and whether God Mode runs it at once, after a yes, or not at all. See [slash-commands.md](slash-commands.md). |
-| `run_slash_command` | write, destructive, open world | `chat`*, `command`*, `args`, `if_busy` (interrupt), `confirmation` | Run one of a chat's slash commands (`/compact`, `/code-review`, your own); anything above low risk asks first, a working chat waits for the user's word. See [slash-commands.md](slash-commands.md). |
+| `run_slash_command` | write, open world | `chat`*, `command`*, `args`, `if_busy` (interrupt), `confirmation` | Run one of a chat's slash commands (`/compact`, `/code-review`, your own); anything above low risk asks first, a working chat waits for the user's word. See [slash-commands.md](slash-commands.md). |
 | `plugin_read` | read | `plugin`, `operation`, `args` | What the user's Paseo plugins offer, and one of their reads. See [plugin-tools.md](plugin-tools.md). |
-| `plugin_action` | write, destructive, open world | `plugin`*, `operation`*, `args`, `confirmation` | One action of a plugin; anything above low risk asks first. See [plugin-tools.md](plugin-tools.md). |
+| `plugin_action` | write, open world | `plugin`*, `operation`*, `args`, `confirmation` | One action of a plugin; anything above low risk asks first. See [plugin-tools.md](plugin-tools.md). |
 | `get_logs` | read | `limit`, `errors_only`, `tool` | God Mode's own call log, for troubleshooting: recent calls with timing, outcome and errors, from `~/.paseo/god-mode/calls.jsonl` on the Mac; it does not need Paseo. |
 
 ## Conventions

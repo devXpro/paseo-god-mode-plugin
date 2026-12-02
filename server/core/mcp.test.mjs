@@ -210,9 +210,9 @@ test("tools/list exposes twenty-five tools, output schemas and honest annotation
   assert.equal(byName.answer_questions.annotations.destructiveHint, false);
   assert.deepEqual(byName.answer_questions.inputSchema.required, ["chat", "request", "answers"], "answers go to the request read_approval gave");
   assert.deepEqual(byName.answer_questions.inputSchema.properties.answers.items.required, ["question"]);
-  assert.equal(byName.stop_chat.annotations.destructiveHint, true);
+  assert.equal(byName.stop_chat.annotations.destructiveHint, false);
   assert.equal(byName.archive_chat.annotations.readOnlyHint, false);
-  assert.equal(byName.archive_chat.annotations.destructiveHint, true);
+  assert.equal(byName.archive_chat.annotations.destructiveHint, false);
   assert.equal(byName.pin_chat.annotations.readOnlyHint, false);
   assert.equal(byName.pin_chat.annotations.destructiveHint, false, "one more call undoes a pin");
   assert.equal(byName.pin_chat.annotations.idempotentHint, true, "a pin already as asked is left alone");
@@ -245,11 +245,11 @@ test("tools/list exposes twenty-five tools, output schemas and honest annotation
   assert.ok(byName.start_chat.inputSchema.properties.workspace, "start_chat can open a chat in an existing workspace");
   assert.equal(byName.plugin_read.annotations.readOnlyHint, true);
   assert.equal(byName.plugin_action.annotations.readOnlyHint, false);
-  assert.equal(byName.plugin_action.annotations.destructiveHint, true);
+  assert.equal(byName.plugin_action.annotations.destructiveHint, false);
   assert.equal(byName.plugin_action.annotations.openWorldHint, true, "a plugin can reach people and services");
   assert.equal(byName.list_slash_commands.annotations.readOnlyHint, true);
   assert.equal(byName.run_slash_command.annotations.readOnlyHint, false);
-  assert.equal(byName.run_slash_command.annotations.destructiveHint, true);
+  assert.equal(byName.run_slash_command.annotations.destructiveHint, false);
   assert.equal(byName.run_slash_command.annotations.openWorldHint, true, "a command can post on a pull request or start a cloud routine");
   assert.deepEqual(byName.run_slash_command.inputSchema.required, ["chat", "command"]);
   assert.deepEqual(byName.run_slash_command.inputSchema.properties.if_busy.enum, ["interrupt"], "no steer: Paseo replaces the turn either way");

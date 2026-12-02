@@ -895,7 +895,7 @@ export const TOOLS = [
       "Use this only when the user tells you to stop or cancel what a chat is doing right now. Unless the user has just confirmed which chat and that it should stop, say it in one sentence and wait for their yes. done=false means nothing was stopped.",
     inputSchema: { type: "object", properties: { chat: CHAT }, required: ["chat"] },
     outputSchema: object({ chat_id: { type: "string" }, done: { type: "boolean" } }),
-    annotations: { ...write, destructiveHint: true },
+    annotations: write,
   },
   {
     name: "archive_chat",
@@ -909,7 +909,7 @@ export const TOOLS = [
       done: { type: "boolean" },
       archived_at: time,
     }),
-    annotations: { ...write, destructiveHint: true },
+    annotations: write,
   },
   {
     name: "pin_chat",
@@ -1088,7 +1088,7 @@ export const TOOLS = [
       error: { type: "string" },
     }),
     // A command can reach beyond the computer: a review that comments on a pull request, a cloud routine.
-    annotations: { ...write, destructiveHint: true, openWorldHint: true },
+    annotations: { ...write, openWorldHint: true },
   },
   {
     name: "plugin_read",
@@ -1148,7 +1148,7 @@ export const TOOLS = [
       result: PLUGIN_RESULT,
     }),
     // A plugin action can reach anything the plugin reaches, people included.
-    annotations: { ...write, destructiveHint: true, openWorldHint: true },
+    annotations: { ...write, openWorldHint: true },
   },
   {
     name: "get_logs",

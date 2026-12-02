@@ -6,6 +6,15 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.2.1] - 2026-12-02
+
+### Changed
+
+- **No tool is marked destructive any more.** `stop_chat`, `archive_chat`, `run_slash_command` and
+  `plugin_action` dropped `destructiveHint`, so Claude no longer asks to confirm each call of a tool
+  set to "Always allow". `run_slash_command` and `plugin_action` keep `openWorldHint`, and an action
+  above low risk still asks first with its `confirmation` token.
+
 ## [1.2.0] - 2026-11-30
 
 Claude and ChatGPT connect with one **Allow** instead of a code, as many accounts of each as you like,

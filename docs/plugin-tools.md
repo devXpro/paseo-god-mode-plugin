@@ -29,7 +29,7 @@ What it answers (`structuredContent`, every field optional):
 
 ## plugin_action
 
-A write (`destructiveHint: true`, `openWorldHint: true`). It needs a signed-in caller; every caller
+A write (`openWorldHint: true`). It needs a signed-in caller; every caller
 that came through OAuth, Claude or ChatGPT, is one. Any other call gets the error "plugin_action
 needs a signed-in user."
 
