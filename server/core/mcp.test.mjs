@@ -1148,6 +1148,8 @@ test("plugin_read and plugin_action pass their arguments; actions need a signed-
   const anonymous = createMcpHandler({ config: configured(), ops });
   await anonymous(call("plugin_read", {}));
   await anonymous(call("plugin_read", { plugin: "lamp", operation: "state", args: { room: "desk" } }));
+  await anonymous(call("plugin_read", { plugin: "lamp", operation: "log", offset: 8001 }));
+  await anonymous(call("plugin_read", { plugin: "lamp", operation: "log", offset: -5 }));
   assert.equal((await anonymous(call("plugin_read", { plugin: "lamp", args: [1] }))).error.code, -32602);
   const refused = await anonymous(call("plugin_action", { plugin: "lamp", operation: "dim", args: { level: 10 } }));
   assert.equal(refused.result.isError, true);
@@ -1158,8 +1160,10 @@ test("plugin_read and plugin_action pass their arguments; actions need a signed-
   assert.deepEqual(
     calls.map((c) => [c.name, c.args]),
     [
-      ["pluginRead", { plugin: undefined, operation: undefined, args: undefined }],
-      ["pluginRead", { plugin: "lamp", operation: "state", args: { room: "desk" } }],
+      ["pluginRead", { plugin: undefined, operation: undefined, args: undefined, offset: 0 }],
+      ["pluginRead", { plugin: "lamp", operation: "state", args: { room: "desk" }, offset: 0 }],
+      ["pluginRead", { plugin: "lamp", operation: "log", args: undefined, offset: 8001 }],
+      ["pluginRead", { plugin: "lamp", operation: "log", args: undefined, offset: 0 }],
       ["pluginAction", { plugin: "lamp", operation: "off", args: undefined, confirmation: "abc.def" }],
     ],
   );

@@ -12,6 +12,14 @@ Read-only (`readOnlyHint: true`).
 | `plugin` | The plugin: its id, its title, an alias, or the words the user said. Empty: the catalog of every installed plugin. |
 | `operation` | A read of that plugin, by id or by its words. Empty: the plugin's main (`default`) read. |
 | `args` | The read's arguments, an object. |
+| `offset` | Only to read on past a cut answer: the `next_offset` it gave, with the same `plugin`, `operation` and `args`. |
+
+The text the assistant reads gives the read's whole `description` and the answer in a compact form:
+`key: value` lines, a list with objects in it as a `key (N):` heading and one `key=value; key=value`
+line per item, with empty strings, nulls and empty lists or objects left out (`false` stays). Up to
+8000 characters of it come whole. A longer answer is cut after the last whole item that fits, and
+the text says how much is left and which `offset` reads on, except for a list the read declares
+`chronological`: without an `offset` its newest items are kept instead.
 
 What it answers (`structuredContent`, every field optional):
 
@@ -21,6 +29,7 @@ What it answers (`structuredContent`, every field optional):
 | `plugin`, `title`, `operation` | Which read ran. |
 | `about` | The read's `description`: how to read `result`. |
 | `result` | The plugin's answer, trimmed to its `output.fields`; always an object. |
+| `offset`, `next_offset` | The text was cut or read on: where this part starts, and the `offset` that reads on (`null` at the end). |
 | `refused`, `reason` | The read's `outcome` says the plugin could not give it. |
 | `untrusted` | The read is marked untrusted. |
 | `reads` | The plugin's other reads (`id`, `title`, `description`, `args`, `main`), so a deeper read of the same plugin, such as one item's full detail, needs no catalog first. Left out when it has none. |

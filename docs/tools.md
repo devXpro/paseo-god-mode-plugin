@@ -35,7 +35,7 @@ Kind is taken from the tool's annotations. `*` marks a required argument.
 | `set_chat_model` | write, idempotent | `chat`*, `model`, `thinking` | Change the model and the thinking level (effort) of a chat that exists, in that chat: its history stays and no new chat starts. |
 | `list_slash_commands` | read | `chat`*, `query`, `limit` | A chat's slash commands, each with what it does and whether God Mode runs it at once, after a yes, or not at all. See [slash-commands.md](slash-commands.md). |
 | `run_slash_command` | write, open world | `chat`*, `command`*, `args`, `if_busy` (interrupt), `confirmation` | Run one of a chat's slash commands (`/compact`, `/code-review`, your own); anything above low risk asks first, a working chat waits for the user's word. See [slash-commands.md](slash-commands.md). |
-| `plugin_read` | read | `plugin`, `operation`, `args` | What the user's Paseo plugins offer, and one of their reads. See [plugin-tools.md](plugin-tools.md). |
+| `plugin_read` | read | `plugin`, `operation`, `args`, `offset` | What the user's Paseo plugins offer, and one of their reads. See [plugin-tools.md](plugin-tools.md). |
 | `plugin_action` | write, open world | `plugin`*, `operation`*, `args`, `confirmation` | One action of a plugin; anything above low risk asks first. See [plugin-tools.md](plugin-tools.md). |
 | `get_logs` | read | `limit`, `errors_only`, `tool` | God Mode's own call log, for troubleshooting: recent calls with timing, outcome and errors, from `~/.paseo/god-mode/calls.jsonl` on the Mac; it does not need Paseo. |
 

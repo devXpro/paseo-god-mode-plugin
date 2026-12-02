@@ -78,6 +78,7 @@ import {
   readsLine,
   readSummary,
   resultLines,
+  resultPage,
   signature,
   targetFacts,
   UNTRUSTED_NOTE,
@@ -1952,10 +1953,13 @@ export async function pluginRead(target, args = {}) {
   return withDaemon(target, (client) => pluginReadOn(client, args));
 }
 
+// How much of a read's answer one plugin_read text holds; the rest is read on with offset.
+const PLUGIN_READ_CHARS = 8000;
+
 // plugin_read over an open connection: without a plugin, what every plugin offers; with one, one
 // of its reads (its main one unless named), trimmed to the fields it marked worth reading, and
 // the plugin's other reads and its actions.
-export async function pluginReadOn(client, { plugin, operation, args } = {}) {
+export async function pluginReadOn(client, { plugin, operation, args, offset = 0 } = {}) {
   if (!String(plugin ?? "").trim()) {
     const entries = await describePlugins(client);
     return { text: catalogText(entries), data: { plugins: entries.map(pluginData) } };
@@ -1986,12 +1990,18 @@ export async function pluginReadOn(client, { plugin, operation, args } = {}) {
   // The plugin's other reads come with the answer as its actions do: the catalog lists them too,
   // but a model that went straight to the plugin never asked for it.
   const reads = otherReads(caps, op.id);
+  const page = resultPage(result, PLUGIN_READ_CHARS, op.chronological, offset);
+  const onward =
+    page.next_offset !== null &&
+    `Cut: ${page.total - page.next_offset} more characters; plugin_read with the same plugin, operation and args and offset ${page.next_offset} reads on.`;
   return {
     text: [
       `${caps.title} · ${op.title}`,
-      op.description && truncate(op.description, 300),
+      op.description,
       op.untrusted && UNTRUSTED_NOTE,
-      resultLines(result, 1500, op.chronological),
+      offset > 0 && `(from offset ${offset})`,
+      page.text,
+      onward,
       readsLine(caps, op.id),
       actionsLine(caps),
     ]
@@ -2000,6 +2010,7 @@ export async function pluginReadOn(client, { plugin, operation, args } = {}) {
     data: {
       ...data,
       result,
+      ...(offset > 0 || page.next_offset !== null ? { offset, next_offset: page.next_offset } : {}),
       ...(reads.length ? { reads: reads.map(readSummary) } : {}),
       actions: caps.operations.filter((o) => o.kind === "action").map(actionSummary),
     },

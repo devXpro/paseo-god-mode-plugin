@@ -22,7 +22,7 @@
 //   node server/core/probe.mjs rename <chat> <new name…>
 //   node server/core/probe.mjs rename-workspace <workspace> <new name…>
 //   node server/core/probe.mjs plugins
-//   node server/core/probe.mjs plugin-read <plugin> [operation] [--args JSON]
+//   node server/core/probe.mjs plugin-read <plugin> [operation] [--args JSON] [--offset N]
 //   node server/core/probe.mjs plugin-act <plugin> <operation> [--args JSON] [--confirm TOKEN]
 //   node server/core/probe.mjs commands <chat> [--query Q] [--limit 60]
 //   node server/core/probe.mjs command <chat> <name> [args…] [--if-busy interrupt] [--confirm TOKEN]
@@ -170,7 +170,7 @@ const operations = {
   rename: () => renameChat(daemon, { chat: first, name: rest.join(" ").trim() }),
   "rename-workspace": () => renameWorkspace(daemon, { workspace: first, name: rest.join(" ").trim() }),
   plugins: () => pluginRead(daemon, {}),
-  "plugin-read": () => pluginRead(daemon, { plugin: first, operation: rest[0], args: values.args ? JSON.parse(values.args) : undefined }),
+  "plugin-read": () => pluginRead(daemon, { plugin: first, operation: rest[0], args: values.args ? JSON.parse(values.args) : undefined, offset: number(values.offset, 0) }),
   "plugin-act": () =>
     pluginAction(daemon, { plugin: first, operation: rest[0], args: values.args ? JSON.parse(values.args) : undefined, confirmation: values.confirm }),
   commands: () => listSlashCommands(daemon, { chat: first, query: values.query, limit: number(values.limit, 60) }),

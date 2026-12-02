@@ -1100,6 +1100,7 @@ export const TOOLS = [
         plugin: { type: "string", description: "The plugin: its id from earlier results, or the name the user said. Leave empty to list the plugins." },
         operation: { type: "string", description: "A read of that plugin, by id; leave empty for its main status." },
         args: { type: "object", description: "The read's arguments, when it takes any." },
+        offset: { type: "integer", minimum: 0, description: "Only to read on past a cut answer: the next_offset it gave, with the same plugin, operation and args." },
       },
     },
     outputSchema: object({
@@ -1112,6 +1113,8 @@ export const TOOLS = [
       reason: PLUGIN_REASON,
       untrusted: PLUGIN_UNTRUSTED,
       result: PLUGIN_RESULT,
+      offset: { type: "integer", description: "Where in the answer's text this part starts." },
+      next_offset: { type: ["integer", "null"], description: "The offset that reads on; null: the text reaches the end of the answer." },
       reads: { type: "array", items: PLUGIN_READ_OUT, description: "With plugin: its other reads, to pass as operation. Left out when it has none." },
       actions: { type: "array", items: PLUGIN_ACTION_OUT },
     }),
@@ -1316,7 +1319,7 @@ async function dispatch(name, args, config, ops, log, caller) {
       });
     case "plugin_read":
       if (!isArgs(args.args)) return { invalid: "args must be an object." };
-      return ops.pluginRead(target, { plugin: args.plugin || undefined, operation: args.operation || undefined, args: args.args });
+      return ops.pluginRead(target, { plugin: args.plugin || undefined, operation: args.operation || undefined, args: args.args, offset: Number.isInteger(args.offset) && args.offset > 0 ? args.offset : 0 });
     case "plugin_action":
       if (need("plugin", "operation")) return { invalid: need("plugin", "operation") };
       if (!isArgs(args.args)) return { invalid: "args must be an object." };

@@ -597,7 +597,7 @@ function talk(n, size = 80) {
 }
 
 // The numbers of the messages a text still carries, in the order it carries them.
-const seen = (text) => [...text.matchAll(/"text":"m(\d+) /g)].map((match) => Number(match[1]));
+const seen = (text) => [...text.matchAll(/text=m(\d+) /g)].map((match) => Number(match[1]));
 
 test("a long conversation is shortened from its start: the newest stay, in time order, and the cut is said", () => {
   const text = resultLines({ messages: talk(40), error: "" }, 1500, ["messages"]);
@@ -629,18 +629,17 @@ test("a conversation that fits is left exactly as it was", () => {
 
 test("at the limit nothing changes; just over it one message a line still holds all; far over it is shortened", () => {
   const list = (extra) => [...talk(5), { at: "2026-10-26T15:00:00Z", author: "Andrii", text: "m6 " + "y".repeat(extra), is_mine: false }];
-  const extra = 1500 - `messages: ${JSON.stringify(list(0))}`.length;
+  const extra = 1500 - resultLines({ messages: list(0) }, 100000).length;
   assert.ok(extra > 0);
 
   const exact = resultLines({ messages: list(extra) }, 1500, ["messages"]);
   assert.equal(exact.length, 1500);
-  assert.ok(exact.startsWith("messages: [{"), "whole, one line, as before");
+  assert.ok(exact.startsWith("messages (6):\n"), "whole, one message a line");
+  assert.deepEqual(seen(exact), [1, 2, 3, 4, 5, 6]);
 
-  // One character over, the one-line form no longer fits but one message to a line does (it spends
-  // fewer characters on brackets), so nothing has to be dropped.
+  // One character over, the list's shorter heading still holds all of it.
   const over = resultLines({ messages: list(extra + 1) }, 1500, ["messages"]);
   assert.ok(over.length <= 1500);
-  assert.ok(over.startsWith("messages:\n"));
   assert.deepEqual(seen(over), [1, 2, 3, 4, 5, 6]);
 
   // Far over it, the oldest go and the newest stay.
@@ -656,7 +655,7 @@ test("a newest message longer than the whole budget is still shown, cut, with th
   const text = resultLines({ messages }, 1500, ["messages"]);
   assert.ok(text.length <= 1500, `${text.length} characters`);
   assert.ok(text.startsWith("messages (the latest 1 of 10, oldest first; the 9 earlier are in the structured result):\n"));
-  assert.match(text, /"text":"m10 z+/);
+  assert.match(text, /text=m10 z+/);
   assert.ok(text.endsWith("…"), "the cut of that one message is marked too");
   assert.deepEqual(seen(text), [10]);
 });
@@ -725,7 +724,7 @@ function chatty() {
 }
 
 test("plugin_read keeps the newest messages in the text of a long conversation, and the structured answer whole", async () => {
-  const messages = talk(40);
+  const messages = talk(40, 300);
   const client = fakeClient([{ id: "chat", rpc: { "meta.describe": () => chatty(), "chat.conversation": () => ({ messages, total: 40, secret_note: "dropped" }) } }]);
   const { text, data } = await pluginReadOn(client, { plugin: "chat", operation: "conversation", args: { id: "c1" } });
 
@@ -741,11 +740,49 @@ test("plugin_read keeps the newest messages in the text of a long conversation, 
   assert.ok(text.indexOf("Other reads") > text.indexOf("total: 40"), "after the answer, not inside it");
 });
 
-test("a read that does not declare its list in time order is cut from the end through plugin_read too", async () => {
-  const messages = talk(40);
+test("a read that does not declare its list in time order is cut after a whole item, and offset reads on to its end", async () => {
+  const messages = talk(40, 300);
   const client = fakeClient([{ id: "chat", rpc: { "meta.describe": () => chatty(), "chat.log": () => ({ messages }) } }]);
-  const { text, data } = await pluginReadOn(client, { plugin: "chat", operation: "log" });
-  assert.equal(data.result.messages.length, 40);
-  assert.equal(seen(text)[0], 1);
-  assert.ok(!seen(text).includes(40));
+  const first = await pluginReadOn(client, { plugin: "chat", operation: "log" });
+  assert.equal(first.data.result.messages.length, 40);
+  assert.equal(seen(first.text)[0], 1);
+  assert.ok(!seen(first.text).includes(40));
+  const next = first.data.next_offset;
+  assert.ok(next > 0);
+  assert.match(first.text, new RegExp(`Cut: \\d+ more characters; plugin_read with the same plugin, operation and args and offset ${next} reads on\\.`));
+  assert.match(first.text, /Other reads \(plugin_read\): board \[main\]; conversation \(id: /, "the other reads still come after a cut");
+
+  const shown = [...seen(first.text)];
+  let offset = next;
+  for (let page = 0; offset !== null && page < 10; page += 1) {
+    const more = await pluginReadOn(client, { plugin: "chat", operation: "log", offset });
+    assert.equal(more.data.offset, offset);
+    assert.match(more.text, new RegExp(`\\(from offset ${offset}\\)\\ntext=|\\(from offset ${offset}\\)\\nat=`), "a page starts at an item");
+    shown.push(...seen(more.text));
+    offset = more.data.next_offset;
+  }
+  assert.equal(offset, null, "the last page says it reached the end");
+  assert.deepEqual(shown, Array.from({ length: 40 }, (_, i) => i + 1), "every item once, in order, none cut in two");
+});
+
+test("the text drops empty values, keeps false, and puts one item of a list on each line", () => {
+  const text = resultLines(
+    { cards: [{ id: "c1", title: "Hi\nthere", note: "", agent: null, tags: [], meta: {}, ok: false, n: 0 }, { id: "c2", extra: { a: 1 } }], error: "", total: 2 },
+    1500,
+  );
+  assert.equal(text, "cards (2):\nid=c1; title=Hi\\nthere; ok=false; n=0\nid=c2; extra={\"a\":1}\ntotal: 2");
+  assert.equal(resultLines({ jobs: ["a", "b"], state: { on: true, level: null } }, 1500), 'jobs: ["a","b"]\nstate: on=true');
+});
+
+test("plugin_read answers a board of twelve long cards whole, with the read's whole description", async () => {
+  const cards = Array.from({ length: 12 }, (_, i) => ({ id: `card${i + 1}`, title: `Card ${i + 1}`, ping: "p".repeat(400), can_reply: true }));
+  const raw = chatty();
+  raw.operations[0].description = `${"d".repeat(500)} END`;
+  const client = fakeClient([{ id: "chat", rpc: { "meta.describe": () => raw, "chat.board": () => ({ cards, total: 12 }) } }]);
+  const { text, data } = await pluginReadOn(client, { plugin: "chat" });
+  for (let i = 1; i <= 12; i += 1) assert.ok(text.includes(`id=card${i};`), `card ${i}`);
+  assert.match(text, /\ntotal: 12\n/);
+  assert.match(text, / END\n/, "the description is not cut at 300");
+  assert.doesNotMatch(text, /Cut:/);
+  assert.equal(data.next_offset, undefined);
 });

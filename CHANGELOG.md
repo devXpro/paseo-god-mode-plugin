@@ -6,6 +6,29 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.3.0] - 2026-12-02
+
+### Fixed
+
+- **`plugin_read` no longer cuts a plugin's answer at 1500 characters.** Claude reads only the text of
+  an answer, and the text stopped mid-item: the third card of Jobby's board, the fourth of ten Claude
+  Accounts, with no way to read on. Up to 8000 characters now come whole, and the read's description
+  is no longer cut at 300.
+
+### Changed
+
+- **A compact text for plugin answers.** A list of objects is a `key (N):` heading and one
+  `key=value; key=value` line per item; empty strings, nulls and empty lists or objects are left out,
+  `false` stays. Claude Accounts' ten rows take about 40% fewer characters than as JSON.
+  `structuredContent` is unchanged.
+
+### Added
+
+- **`offset` for `plugin_read`.** An answer longer than 8000 characters is cut after the last whole
+  item that fits; the text says how much is left and the `offset` that reads on, and
+  `structuredContent` gives `next_offset`. A list declared `chronological` still keeps its newest
+  items when no `offset` is given.
+
 ## [1.2.1] - 2026-12-02
 
 ### Changed

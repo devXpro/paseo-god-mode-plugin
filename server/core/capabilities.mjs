@@ -304,8 +304,23 @@ export function targetFacts(target, output) {
   return { facts: Object.fromEntries(target.show.map((field) => [field, SECRET_KEY.test(field) && typeof output[field] === "string" ? "[redacted]" : plain(output[field])])) };
 }
 
-const asLine = (key, v) => `${key}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`;
-const asRow = (item) => (typeof item === "object" ? JSON.stringify(item) : String(item));
+// The compact text form of an answer: "key=value; key=value" for an object, with nothing for
+// empty strings, nulls and empty lists or objects (false stays: it says something), and a list
+// with an object in it as a heading and one item a line, so a cut can fall between items. Line
+// breaks inside a value are written as \n to keep each item on its line.
+const isEmpty = (v) => v === "" || v === null || v === undefined || (Array.isArray(v) && !v.length) || (isObject(v) && !Object.keys(v).length);
+const flat = (v) => (typeof v === "string" ? v.replace(/\r?\n/g, "\\n") : JSON.stringify(v));
+const asRow = (item) =>
+  isObject(item)
+    ? Object.entries(item)
+        .filter(([, v]) => !isEmpty(v))
+        .map(([k, v]) => `${k}=${flat(v)}`)
+        .join("; ")
+    : flat(item);
+const asLine = (key, v) =>
+  Array.isArray(v) && v.some(isObject)
+    ? [`${key} (${v.length}):`, ...v.map(asRow)].join("\n")
+    : `${key}: ${isObject(v) ? asRow(v) : Array.isArray(v) ? JSON.stringify(v) : flat(v)}`;
 
 // A list that runs from the oldest item to the newest, as many of its newest items as fit in
 // `budget` characters, one per line and back in time order, under a heading that says how many
@@ -336,7 +351,7 @@ function newestWithin(key, items, budget) {
 // what is current is what stays, and the cut is said. The cut is of the text only; the structured
 // answer is never touched.
 export function resultLines(value, max = 1500, chronological = []) {
-  const entries = Object.entries(value).filter(([, v]) => v !== "" && v !== null && v !== undefined);
+  const entries = Object.entries(value).filter(([, v]) => !isEmpty(v));
   const whole = entries.map(([key, v]) => asLine(key, v)).join("\n") || "(empty)";
   const isLog = ([key, v]) => chronological.includes(key) && Array.isArray(v) && v.length > 1;
   const logs = entries.filter(isLog);
@@ -347,6 +362,27 @@ export function resultLines(value, max = 1500, chronological = []) {
   const budget = Math.floor(left / logs.length) - 1;
   const lines = entries.map((entry) => (isLog(entry) ? newestWithin(entry[0], entry[1], budget) : asLine(entry[0], entry[1])));
   return truncate(lines.join("\n"), max);
+}
+
+// The text of a read for plugin_read: whole when it fits in `max`; else, without an offset, the
+// newest of its chronological lists as resultLines keeps them; else the `max` characters from
+// `offset`, cut after the last whole line (one item of a list) that fits, with the offset the next
+// call starts from. next_offset is null when the text reaches the end; total is the whole text's length.
+export function resultPage(value, max, chronological = [], offset = 0) {
+  const entries = Object.entries(value).filter(([, v]) => !isEmpty(v));
+  const whole = entries.map(([key, v]) => asLine(key, v)).join("\n") || "(empty)";
+  const total = whole.length;
+  if (!offset && total <= max) return { text: whole, next_offset: null, total };
+  if (!offset && entries.some(([key, v]) => chronological.includes(key) && Array.isArray(v) && v.length > 1)) {
+    return { text: resultLines(value, max, chronological), next_offset: null, total };
+  }
+  const from = Math.min(offset, total);
+  if (total - from <= max) return { text: whole.slice(from) || "(nothing past this offset)", next_offset: null, total };
+  const window = whole.slice(from, from + max);
+  const line = window.lastIndexOf("\n");
+  // A line longer than half the budget is cut inside it rather than shown alone.
+  const cut = line > max / 2 ? line : window.length - (/[\ud800-\udbff]/.test(window.at(-1)) ? 1 : 0);
+  return { text: window.slice(0, cut), next_offset: from + cut + (window[cut] === "\n" ? 1 : 0), total };
 }
 
 export function readSummary(op) {
