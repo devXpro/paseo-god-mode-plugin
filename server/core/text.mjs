@@ -356,8 +356,13 @@ export function describePermission(permission, max = 120) {
 // caller asked the daemon (overview, read_activity).
 export function chatState(chat) {
   if (chat.permissions.length > 0) {
-    const what = chat.permissions[0].kind === "question" ? "an answer" : "approval";
-    return `waiting for ${what}: ${describePermission(chat.permissions[0], 80)}`;
+    const first = chat.permissions[0];
+    const what = first.kind === "question" ? "an answer" : "approval";
+    const line = describePermission(first, 80);
+    // The id answer_approval takes, only where this line is all of the request and the only one: a
+    // request the user heard in part, or one of several, is read with read_approval first.
+    const whole = first.kind !== "question" && chat.permissions.length === 1 && line === describePermission(first, Infinity);
+    return `waiting for ${what}: ${line}${whole ? ` [request ${first.id}]` : ""}`;
   }
   const helpers = chat.subagentsRunning > 0 ? `${chat.subagentsRunning} subagent(s) working` : null;
   if (chat.status === "running" || chat.status === "initializing") return helpers ? `running, ${helpers}` : "running";

@@ -25,7 +25,7 @@ Kind is taken from the tool's annotations. `*` marks a required argument.
 | `start_chat` | write | `prompt`*, `project`, `workspace`, `provider`, `model`, `thinking`, `mode` | Start one new chat with the task as its first message, like New chat, in a project (with a workspace of its own) or as another tab of a workspace that exists, on the runtime and model asked for, checked against Paseo's catalog first. A project or a workspace is given. |
 | `send_message` | write | `chat`*, `text`*, `if_busy` (steer, interrupt), `if_archived` (restore) | Send one message to an existing chat. |
 | `read_approval` | read | `chat`* | Everything a chat waits on, in full: a request that asks questions comes with every question and its numbered options, the recommended one marked. A plan, or a command longer than its line, comes whole (`text`), up to 6000 characters. |
-| `answer_approval` | write | `chat`*, `decision`* (allow, deny), `request` | Allow or deny what a chat is waiting for; a request that asks questions takes `answer_questions`. |
+| `answer_approval` | write | `chat`*, `decision`* (allow, deny), `request` | Allow or deny the request the user heard, by its id (`[request …]`); without a waiting id nothing is answered (`needs_request`, `request_changed`) and what waits now comes back. A request that asks questions takes `answer_questions`. |
 | `answer_questions` | write | `chat`*, `request`*, `answers`* (`question`, `options`, `text`) | Send the user's answers to the questions a chat asks (Claude's AskUserQuestion, Codex's questions), the way Paseo's question form does. |
 | `stop_chat` | write | `chat`* | Stop what a chat is doing now. |
 | `archive_chat` | write | `chat`* | Archive a chat that is not working; a new message brings it back. |

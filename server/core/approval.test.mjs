@@ -107,7 +107,7 @@ test("read_approval gives every question with its numbered options, the recommen
   assert.match(text, /never choose for them, not even the recommended option\.$/);
   const plain = await readApprovalOn(fakeDaemon([ASKING, PLAIN]), { chat: "Publish the package" });
   assert.deepEqual(plain.data.requests, [{ id: "perm-1", n: 1, kind: "tool", what: "run: npm publish", answer_with: "answer_approval", actions: [{ label: "Allow", behavior: "allow" }] }]);
-  assert.match(plain.text, /\nRequest 1: run: npm publish \(allow or deny with answer_approval\)$/);
+  assert.match(plain.text, /\nRequest 1: run: npm publish \[request perm-1\] \(allow or deny with answer_approval\)$/);
 });
 
 test("answer_questions sends the user's choices as Paseo's form does, and does not wait for the agent", async () => {
@@ -172,20 +172,71 @@ test("Codex's question: several options go joined by header, which Paseo turns i
 test("answer_approval allows no question request: Claude would refuse it and Codex would take the first options; deny dismisses it", async () => {
   for (const target of [ASKING, CODEX_CHAT]) {
     const daemon = fakeDaemon([target]);
-    const result = await answerApprovalOn(daemon, { chat: target.id, decision: "allow" });
+    const result = await answerApprovalOn(daemon, { chat: target.id, decision: "allow", request: target.permissions[0].id });
     assert.deepEqual([result.data.done, result.data.kind], [false, "question"], target.title);
     assert.match(result.text, /so it takes answers, not "allow": nothing was answered\. Read them with read_approval/);
     assert.deepEqual(daemon.log.answered, [], `${target.title}: nothing sent`);
   }
   const daemon = fakeDaemon([ASKING]);
-  const denied = await answerApprovalOn(daemon, { chat: ASKING.id, decision: "deny" });
+  const denied = await answerApprovalOn(daemon, { chat: ASKING.id, decision: "deny", request: RELEASE.id });
   assert.deepEqual([denied.data.done, denied.data.decision], [true, "deny"]);
   assert.deepEqual(daemon.log.answered[0].response, { behavior: "deny", message: "Denied by voice." });
-  const allowed = await answerApprovalOn(fakeDaemon([PLAIN]), { chat: PLAIN.id, decision: "allow" });
-  assert.deepEqual([allowed.data.done, allowed.data.kind], [true, "tool"], "a plain request is allowed as before");
+  const allowed = await answerApprovalOn(fakeDaemon([PLAIN]), { chat: PLAIN.id, decision: "allow", request: PUBLISH.id });
+  assert.deepEqual([allowed.data.done, allowed.data.kind, allowed.data.request], [true, "tool", "perm-1"], "a plain request is allowed by its id");
 });
 
 test("a request Paseo turns down is an error, never a delivery", async () => {
   const daemon = fakeDaemon([ASKING], { reject: "Permission request 'permission-7d1e' requires updatedInput.answers keyed by a question's full text or header" });
   await assert.rejects(answerQuestionsOn(daemon, { chat: ASKING.id, request: "permission-7d1e", answers: [{ question: "1", options: ["1"] }, { question: "2", options: ["1"] }] }), /requires updatedInput\.answers/);
+});
+
+// ---- answer_approval answers the request the user heard --------------------------------------------
+// The requests a chat waits on change while the user listens: one is answered in Paseo, the agent
+// asks again, a parallel request lands. Allowing must reach only the request that was read out.
+
+const shell = (id, command) => ({ id, kind: "tool", name: "Bash", title: "Bash", detail: { type: "shell", command }, actions: [{ id: "allow-once", label: "Allow", behavior: "allow" }] });
+
+test("answer_approval answers only the request named by its id; a replaced or unnamed one answers nothing", async () => {
+  const TEST = shell("perm-test", "npm test");
+  const OTHER = shell("perm-other", "echo UNHEARD-OTHER");
+  const target = chat("5d6e7f80-0000-4000-8000-000000000005", "Run the checks", [TEST]);
+  const daemon = fakeDaemon([target]);
+  const read = await readApprovalOn(daemon, { chat: target.id });
+  assert.match(read.text, /run: npm test \[request perm-test\]/, "read_approval's text carries the id");
+
+  // The heard request is answered in Paseo and the agent asks for something else.
+  target.permissions = [OTHER];
+  for (const request of ["perm-test", "1", "run: npm test"]) {
+    const result = await answerApprovalOn(daemon, { chat: target.id, decision: "allow", request });
+    assert.deepEqual([result.data.done, result.data.outcome], [false, "request_changed"], request);
+    assert.deepEqual(result.data.requests.map((r) => [r.id, r.what]), [["perm-other", "run: echo UNHEARD-OTHER"]], request);
+    assert.match(result.text, /Nothing was allowed: that request no longer waits/);
+    assert.match(result.text, /run: echo UNHEARD-OTHER \[request perm-other\]/, "what waits now comes with its id");
+  }
+  const unnamed = await answerApprovalOn(daemon, { chat: target.id, decision: "allow" });
+  assert.deepEqual([unnamed.data.done, unnamed.data.outcome], [false, "needs_request"], "the only request is not allowed without its id");
+  const deny = await answerApprovalOn(daemon, { chat: target.id, decision: "deny", request: "perm-test" });
+  assert.deepEqual([deny.data.done, deny.data.outcome], [false, "request_changed"], "deny is bound to the heard request too");
+  assert.deepEqual(daemon.log.answered, [], "nothing was answered, least of all the request nobody heard");
+});
+
+test("the user picks one of several by id; when another disappears, positions do not move the answer", async () => {
+  const A = shell("perm-a", "npm test");
+  const B = shell("perm-b", "npm run lint");
+  const C = shell("perm-c", "npm publish");
+  const target = chat("6e7f8091-0000-4000-8000-000000000006", "Release checks", [A, B, C]);
+  const daemon = fakeDaemon([target]);
+  target.permissions = [B, C];
+  const result = await answerApprovalOn(daemon, { chat: target.id, decision: "allow", request: "perm-b" });
+  assert.deepEqual([result.data.done, result.data.request], [true, "perm-b"]);
+  assert.deepEqual(daemon.log.answered.map((a) => a.requestId), ["perm-b"], "B, not the C now in its place");
+});
+
+test("a chat's state gives the request's id only when its line is all of it and it is the only one", async () => {
+  const { chatState } = await import("./text.mjs");
+  assert.equal(chatState(chat("x", "t", [shell("perm-s", "npm test")])), "waiting for approval: run: npm test [request perm-s]");
+  const long = shell("perm-l", `ls -la ${"x".repeat(100)}; echo TAIL`);
+  assert.doesNotMatch(chatState(chat("x", "t", [long])), /\[request/, "a cut command is read whole first");
+  assert.doesNotMatch(chatState(chat("x", "t", [shell("a", "npm test"), shell("b", "npm publish")])), /\[request/, "one of several is picked after read_approval");
+  assert.doesNotMatch(chatState(chat("x", "t", [RELEASE])), /\[request/, "questions go through read_approval");
 });

@@ -13,7 +13,7 @@
 //   node server/core/probe.mjs start <project|-> <prompt…> [--workspace W] [--provider P] [--model M] [--thinking T] [--mode M]
 //   node server/core/probe.mjs set <chat> [--model M] [--thinking T]
 //   node server/core/probe.mjs send <chat> <text…> [--if-busy steer|interrupt]
-//   node server/core/probe.mjs approve <chat> allow|deny [--request N]
+//   node server/core/probe.mjs approve <chat> allow|deny [--request ID]
 //   node server/core/probe.mjs request <chat>
 //   node server/core/probe.mjs answer <chat> <request id> --answers JSON
 //   node server/core/probe.mjs stop <chat>

@@ -91,6 +91,11 @@ The tools that change something: `start_chat`, `send_message`, `answer_approval`
   valid answer; it never fills one in, and `answer_approval` will not allow a question request (Codex
   would answer it with the first options). A question that asks for a secret is left to Paseo. These
   are server checks.
+- **An approval answers the request the user heard.** `answer_approval` takes the request's id (a
+  chat's state gives it when its line is the whole request and the only one; `read_approval` always
+  does) and answers only a request still waiting with that id. Without an id, or with one that no
+  longer waits (answered in Paseo, withdrawn, replaced), nothing is answered and what waits now
+  comes back whole. It never picks a request by position or by words. This is a server check.
 - **Read-back for risky agent actions.** Approving a request, stopping or archiving a chat need the
   user to have heard exactly what will happen and said yes. This is a rule the assistant follows, not a
   server check.

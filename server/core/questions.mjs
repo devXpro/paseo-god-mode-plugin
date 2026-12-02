@@ -185,12 +185,12 @@ function requestLines(permission, n) {
   const data = requestData(permission, n);
   const head = `Request ${n}: ${data.what}`;
   if (data.answer_with === "answer_approval") {
-    if (data.text === undefined) return [`${head} (allow or deny with answer_approval)`];
+    if (data.text === undefined) return [`${head} [request ${data.id}] (allow or deny with answer_approval)`];
     const name = data.kind === "plan" ? "The plan" : "The command";
     const cut = data.text_truncated
       ? ` (the first ${charCount(data.text)} of its ${data.text_chars} characters; read_chat view commands gives its call's id, and read_message reads it whole)`
       : "";
-    return [`${head} (allow or deny with answer_approval). ${name}${cut}:`, data.text];
+    return [`${head} [request ${data.id}] (allow or deny with answer_approval). ${name}${cut}:`, data.text];
   }
   if (data.answer_with === "paseo") return [`${head}. God Mode cannot answer it: ${data.why}; the user answers it in Paseo.`];
   return [`${head} [request ${data.id}]. Questions:`, ...parseQuestions(permission.input).flatMap(questionLines)];

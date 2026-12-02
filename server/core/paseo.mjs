@@ -1397,20 +1397,22 @@ export async function answerApprovalOn(client, { chat, decision, request } = {})
       data: { chat_id: target.id, done: false, what: null },
     };
   }
-  let permission = pending[0];
-  if (pending.length > 1) {
-    const byNumber = pending[Number(request) - 1];
-    const byText = request ? resolve(pending, request, { text: (p) => describePermission(p) }).match : null;
-    permission = byNumber ?? byText;
-    if (!permission) {
-      const options = pending.map((p) => describePermission(p, 100));
-      return clarification(
-        "approval",
-        request,
-        [chatLine(target), "Several requests are waiting. Ask the user which one, then call again with request set to its number:", ...options.map((o, i) => `${i + 1}. ${o}`)].join("\n"),
-        options,
-      );
-    }
+  // Only the request the user heard, named by its id: the requests a chat waits on change while the
+  // user listens (answered in Paseo, withdrawn, a new one in its place), so never one picked by
+  // position or by words. Without a waiting id nothing is answered, and the requests come back whole.
+  const id = typeof request === "string" ? request.trim() : "";
+  const permission = id ? pending.find((p) => p.id === id) : undefined;
+  if (!permission) {
+    const read = approvalResult(target);
+    const verb = decision === "allow" ? "allowed" : "denied";
+    const head = id
+      ? `Nothing was ${verb}: that request no longer waits (answered in Paseo, withdrawn or replaced). The user has not heard what waits now:`
+      : `Nothing was ${verb}: answer_approval answers only the request the user heard, by its [request …] id. What waits:`;
+    const lines = read.text.split("\n");
+    return {
+      text: [lines[0], head, ...lines.slice(1), "Tell the user what it asks; only after their answer to that request, call answer_approval with its [request …]."].join("\n"),
+      data: { chat_id: target.id, done: false, outcome: id ? "request_changed" : "needs_request", what: null, requests: read.data.requests },
+    };
   }
   const behavior = decision === "allow" ? "allow" : "deny";
   // Questions take answers (answer_questions); denying dismisses them, as Paseo's own Dismiss does.
@@ -1426,7 +1428,7 @@ export async function answerApprovalOn(client, { chat, decision, request } = {})
   await client.respondToPermissionAndWait(target.id, permission.id, response, 10_000);
   return {
     text: `${behavior === "allow" ? "Allowed" : "Denied"}: ${what} in ${namedChat(target)}.`,
-    data: { chat_id: target.id, done: true, kind: permission.kind, decision: behavior, what },
+    data: { chat_id: target.id, done: true, kind: permission.kind, decision: behavior, request: permission.id, what },
   };
 }
 

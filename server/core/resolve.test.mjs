@@ -219,7 +219,7 @@ test("reads take the only chat at work among equals and say so; among idle equal
 test("by id a write reaches its chat whatever shares its name, and acts on its state now", async () => {
   const both = () => fakeDaemon([IDLE_TWIN, BUSY_TWIN]);
   let daemon = both();
-  await answerApprovalOn(daemon, { chat: BUSY_TWIN.id, decision: "allow" });
+  await answerApprovalOn(daemon, { chat: BUSY_TWIN.id, decision: "allow", request: "perm-1" });
   assert.deepEqual(daemon.log.answered, [{ id: BUSY_TWIN.id, permissionId: "perm-1", behavior: "allow" }]);
   daemon = both();
   const none = await answerApprovalOn(daemon, { chat: IDLE_TWIN.id, decision: "allow" });

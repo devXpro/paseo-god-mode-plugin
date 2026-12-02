@@ -251,8 +251,8 @@ const QUESTION_OUT = {
 const REQUEST_OUT = {
   type: "object",
   properties: {
-    id: { type: "string", description: "Pass it to answer_questions as request." },
-    n: { type: "integer", description: "Its number among the chat's requests, for answer_approval's request." },
+    id: { type: "string", description: "Pass it as request to answer_questions or answer_approval." },
+    n: { type: "integer", description: "Its number among the chat's requests." },
     kind: { type: "string", enum: ["tool", "plan", "question", "mode", "other"] },
     what: { type: "string" },
     text: { type: "string", description: "kind plan: the plan; a command to run: the command. Only where what does not say all of it." },
@@ -822,22 +822,25 @@ export const TOOLS = [
   {
     name: "answer_approval",
     description:
-      "Use this when a chat is waiting for an approval and the user tells you to allow or deny it. Allowing runs what the agent asked for: if the user has not just heard exactly what that is, say it in one sentence and wait for their yes first; \"allow it\" right after you read it out is that yes. Use the chat id from earlier results. done=false means nothing was answered; never say it was. A request that asks questions (\"waiting for an answer\") takes answers, not allow: read it with read_approval and send the user's choices with answer_questions; deny dismisses it. If nothing is waiting but the agent asked a question in its text (\"translate it?\"), \"allow it\" or \"yes\" answers that question: use send_message.",
+      "Use this when a chat is waiting for an approval and the user tells you to allow or deny it. It answers only the request named by its id (request): the [request …] after the request the user heard, in a chat's state, read_approval or an earlier answer_approval result. Without it, or when that request no longer waits (answered in Paseo, withdrawn, replaced), nothing is answered and what waits now comes back: tell the user and answer only after they answer that. Allowing runs what the agent asked for: if the user has not just heard exactly what that is, say it in one sentence and wait for their yes first; \"allow it\" right after you read it out is that yes. Use the chat id from earlier results. done=false means nothing was answered; never say it was. A request that asks questions (\"waiting for an answer\") takes answers, not allow: read it with read_approval and send the user's choices with answer_questions; deny dismisses it. If nothing is waiting but the agent asked a question in its text (\"translate it?\"), \"allow it\" or \"yes\" answers that question: use send_message.",
     inputSchema: {
       type: "object",
       properties: {
         chat: CHAT,
         decision: { type: "string", enum: ["allow", "deny"] },
-        request: { type: "string", description: "Which request, by number or words, when several are waiting." },
+        request: { type: "string", description: "The id of the request the user heard: its [request …]." },
       },
       required: ["chat", "decision"],
     },
     outputSchema: object({
       chat_id: { type: "string" },
       done: { type: "boolean" },
+      outcome: { type: "string", enum: ["needs_request", "request_changed"], description: "Why nothing was answered. needs_request: no request id; request_changed: that request no longer waits. requests holds what waits now." },
       kind: { type: "string", description: "The request's kind; question: it takes answers, given with answer_questions." },
       decision: { type: "string" },
+      request: { type: "string", description: "The id of the request answered." },
       what: nullableString,
+      requests: { type: "array", description: "needs_request, request_changed: what the chat waits on now.", items: REQUEST_OUT },
     }),
     annotations: write,
   },

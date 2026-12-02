@@ -6,6 +6,18 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [Unreleased]
+
+### Fixed
+
+- **`answer_approval` answers only the request the user heard.** It takes the request's id and
+  answers a request still waiting with that id. Before, a lone request was allowed whatever it was,
+  so one answered in Paseo and replaced by another while the user listened let "allow it" run the new
+  one, unheard. Without an id, or with a stale one, nothing is answered (`needs_request`,
+  `request_changed`) and what waits now comes back whole, each request with its `[request …]`. A
+  chat's state carries the id when its line is the whole request and the only one, so "allow it"
+  after an overview still takes one call. Reported by Egor in PR #7.
+
 ## [1.3.0] - 2026-12-02
 
 ### Fixed
