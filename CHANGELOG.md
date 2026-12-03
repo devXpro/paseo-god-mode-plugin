@@ -6,7 +6,7 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
-## [Unreleased]
+## [1.3.1] - 2026-12-03
 
 ### Fixed
 
