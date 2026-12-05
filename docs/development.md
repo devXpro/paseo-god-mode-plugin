@@ -26,8 +26,11 @@ It runs the typecheck (`tsc --noEmit`) and every test:
 No test needs network or Paseo. The core's operations are tested against fake daemon clients
 (`server/core/*.test.mjs`; `slash-flow.test.mjs` plays Paseo's Claude and Codex providers as they
 behaved on live chats), the tool layer against fake operations (`mcp.test.mjs`), OAuth on its own
-(`server/gateway/oauth.test.ts`) and the gateway over real HTTP on a free port (`http.test.ts`). CI runs
-`npm run check` on every push to `main` and on pull requests.
+(`server/gateway/oauth.test.ts`) and the gateway over real HTTP on a free port (`http.test.ts`). For other
+Macs, `hosts.test.mjs` covers which Mac a name reaches and what `list_hosts` says, and
+`shared/macs.test.ts` the connection Connect reads from the app's storage, read back by Paseo's own
+parser; the route itself needs two daemons ([below](#two-macs-on-one-mac)). CI runs `npm run check` on
+every push to `main` and on pull requests.
 
 ## Running the core against your Paseo
 
@@ -36,6 +39,7 @@ its local credential (it never prints it):
 
 ```sh
 node server/core/probe.mjs overview [--hours 12]
+node server/core/probe.mjs hosts
 node server/core/probe.mjs chats [--project P] [--status running|waiting|new|all] [--query Q] [--archived]
 node server/core/probe.mjs read <chat> [--view text|commands|thinking] [--turn 1] [--turns 3] [--max N]
 node server/core/probe.mjs activity [chat] [--max N] [--offset N]
@@ -47,7 +51,8 @@ node server/core/probe.mjs commands <chat> [--query Q] [--limit 60]
 The full list is at the top of the file. The write commands (`start`, `set`, `send`, `approve`,
 `answer`, `stop`, `archive`, `pin`, `unpin`, `rename`, `rename-workspace`, `plugin-act`, `command`) act
 on your real agents, sidebar and plugins. `--json` prints the structured data instead of the text.
-`PASEO_HOME` and `PASEO_LISTEN` point it at another daemon.
+`PASEO_HOME` and `PASEO_LISTEN` point it at another daemon. `--host NAME` runs a command on another Mac
+connected to this Mac's Paseo, as the tools' `host` does.
 
 ## The gateway on its own
 
@@ -79,6 +84,27 @@ Put `"pluginsEnabled": true` and `"daemon": { "listen": "127.0.0.1:<port>" }` in
 gateway inside it wants port 47860 like your real one, so the two do not run at the same time; anything
 that talks to a daemon names it explicitly and never falls back to 6767.
 
+### Two Macs on one Mac
+
+Two such daemons stand for two Macs: A runs God Mode, B is the other Mac.
+
+1. Start each with a `<dir>`, a port and a `HOME` of its own, relay off. A plugin gets the login
+   shell's environment, so `export GOD_MODE_PORT=<port>` in A's `<dir>/home/.zshenv` gives A's gateway
+   a port of its own, and it runs beside your real one.
+2. Paseo installs nothing for a directory source: a copy of this checkout needs `npm ci --omit=dev`
+   before `paseo plugin add <copy> --home <dir>/paseo`.
+3. Connect B to A: `paseo host add tcp://127.0.0.1:<port of B> --label "Mac B" --home <A's dir>/paseo`,
+   or Connect on God Mode's screen in A's web client. That client cannot add B itself (B refuses a
+   WebSocket from A's origin), so for Connect put B's entry into the client's `@paseo:daemon-registry`
+   in the shape the app stores.
+4. `PASEO_HOME=<A's dir>/paseo PASEO_LISTEN=127.0.0.1:<port of A> node server/core/probe.mjs hosts`,
+   then any command with `--host "Mac B"`.
+5. A small plugin that answers `meta.describe` with one read and one action that asks first, installed
+   on both daemons with different answers, shows which Mac answered and that B's confirmation is
+   refused on A. Its `contribute` must return a cleanup function, or Paseo does not load it.
+6. Stop B for a Mac asleep, and start it again for one waking up: A is back in touch within about 30
+   seconds.
+
 ## The tool-selection eval
 
 `eval/` measures what a real OpenAI model does with the instructions and tool descriptions, through the
@@ -93,8 +119,9 @@ the instructions late, so the rules that matter belong in the tool descriptions.
   not removed; a tool's `outputSchema` must not use a nullable object type (a test checks it).
 - **The plugin contract is additive**: new keys in [paseo.capabilities/1](plugin-capabilities.md) are
   optional, and God Mode ignores keys it does not know.
-- **`@getpaseo/*` is pinned.** The core uses an internal entry point of `@getpaseo/client`; re-run the
-  probe before bumping it.
+- **`@getpaseo/*` is pinned.** The core uses internal entry points of `@getpaseo/client`
+  (`internal/daemon-client`, and `internal/hosts` for the route to another Mac); re-run the probe, and
+  for the route the two-daemon test above, before bumping it.
 - A change to anything the model reads (instructions, tool descriptions) changes `serverInfo.version`
   (the version plus a fingerprint of that text).
 

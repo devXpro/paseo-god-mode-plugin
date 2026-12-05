@@ -1,5 +1,6 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
+import { getPaseoClient, openExternalUrl, useHosts, useRpc } from "@getpaseo/plugin/client";
+import type { HostSummary } from "@getpaseo/protocol/hosts";
 import { ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,9 +17,11 @@ import {
   tunnelDisconnectRpc,
   tunnelSetupRpc,
 } from "../shared/contracts.ts";
+import { APP_REGISTRY_KEY, hostConnection, sourceKeyOf } from "../shared/macs.ts";
 import { VoiceButtonStep } from "./voice-button-section.tsx";
 
 const STATUS_KEY = ["god-mode", "status"];
+const MACS_KEY = ["god-mode", "macs"];
 const CODE_TTL_MS = 5 * 60_000;
 const MAX_NAME = 40;
 
@@ -46,7 +49,7 @@ function ago(iso: string): string {
 }
 
 /** God Mode's screen: one button for the address on Cloudflare, one each for Claude and ChatGPT. */
-export function HomeScreen({ theme }: PluginSurfaceProps) {
+export function HomeScreen({ theme, host }: PluginSurfaceProps) {
   const status = useRpc(statusRpc);
   // While a Connect waits for its sign-in, the screen asks more often, so the new account shows up soon.
   const [waitingUntil, setWaitingUntil] = useState(0);
@@ -77,6 +80,7 @@ export function HomeScreen({ theme }: PluginSurfaceProps) {
       <AddressSection tunnel={data?.tunnel} />
       <AssistantSection name="Claude" address={address} connections={data?.connections ?? []} codeWanted={data?.codeWanted ?? false} onWaiting={waiting} />
       <AssistantSection name="ChatGPT" address={address} connections={data?.connections ?? []} codeWanted={data?.codeWanted ?? false} onWaiting={waiting} />
+      {MACS_SUPPORTED ? <MacsSection mainId={host.id} /> : null}
       <VoiceButtonStep theme={theme} />
       {data ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, textAlign: "center" }}>God Mode {data.version}</Text> : null}
     </ScrollView>
@@ -294,6 +298,134 @@ function ConnectionRow({ connection, assistant }: { connection: ConnectionView; 
             error={end.isError ? errorText(end.error) : null}
           />
         </>
+      ) : null}
+    </>
+  );
+}
+
+// Paseo before 0.19 gives a plugin neither the app's hosts nor a host's API: the section is left out.
+const MACS_SUPPORTED = typeof useHosts === "function" && typeof getPaseoClient === "function";
+
+function macState(mac: HostSummary): string {
+  switch (mac.status) {
+    case "online":
+      return "online";
+    case "connecting":
+      return "connecting…";
+    case "disabled":
+      return "switched off in Paseo";
+    case "error":
+      return "not reachable";
+    default:
+      return `asleep or offline${mac.lastOnlineAt ? `, last online ${ago(mac.lastOnlineAt)}` : ""}`;
+  }
+}
+
+/**
+ * The user's other Macs: the ones Paseo here knows and the ones connected to God Mode. Connect hands
+ * God Mode's Paseo the connection this app keeps for that Mac (desktop and web only: the phone apps do
+ * not let a plugin read it), and Claude and ChatGPT reach that Mac through this one from then on.
+ * Disconnect removes it from God Mode's Paseo again; this app keeps its own connection to the Mac.
+ */
+function MacsSection({ mainId }: { mainId: string }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const known = useHosts();
+  const query = useQuery({
+    queryKey: MACS_KEY,
+    queryFn: () => getPaseoClient(mainId).hosts.list(),
+    refetchInterval: (q) => (q.state.data?.hosts.some((h) => h.status === "connecting") ? 3000 : 10_000),
+  });
+  const connect = useMutation({
+    mutationFn: async (mac: { serverId: string; label: string }) => {
+      const storage = globalThis.localStorage;
+      const connection = storage ? hostConnection(storage.getItem(APP_REGISTRY_KEY), mac.serverId) : null;
+      if (!connection) throw new Error("Paseo here keeps no connection to this Mac that God Mode can use.");
+      return getPaseoClient(mainId).hosts.add({ connection, label: mac.label, sourceKey: sourceKeyOf(mac.serverId) });
+    },
+    onSuccess: (_, mac) => {
+      toast.show(`${mac.label} is connected to God Mode`);
+      void client.invalidateQueries({ queryKey: MACS_KEY });
+    },
+  });
+  const canConnect = typeof globalThis.localStorage?.getItem === "function";
+  const self = query.data?.self.serverId ?? mainId;
+  const registered = query.data?.hosts ?? [];
+  // A registration has no server id until its Mac first answers; God Mode's source key names it till then.
+  const isMac = (r: HostSummary, serverId: string) => r.serverId === serverId || r.source.key === sourceKeyOf(serverId);
+  const others = known.filter((h) => h.serverId !== self);
+  const rows = [
+    ...others.map((h) => ({ key: h.serverId, serverId: h.serverId, label: h.label, known: true, registration: registered.find((r) => isMac(r, h.serverId)) ?? null })),
+    ...registered
+      .filter((r) => r.serverId !== self && !others.some((h) => isMac(r, h.serverId)))
+      .map((r) => ({ key: r.registrationId, serverId: r.serverId, label: r.label ?? r.serverId ?? "A Mac", known: false, registration: r as HostSummary | null })),
+  ].sort((a, b) => a.label.localeCompare(b.label));
+  return (
+    <SettingsSection title="Other Macs">
+      <SettingsCard>
+        {query.isError ? <SettingsRow label="Other Macs" error={errorText(query.error)} /> : null}
+        {query.isSuccess && rows.length === 0 ? (
+          <SettingsRow label="No other Mac" hint="Add your other Mac to Paseo first (Add host); then connect it to God Mode here." />
+        ) : null}
+        {rows.map((row) => {
+          if (row.registration) {
+            return <ConnectedMacRow key={row.key} mainId={mainId} label={row.label} known={row.known} registration={row.registration} />;
+          }
+          if (!canConnect || !row.serverId) {
+            return <SettingsRow key={row.key} label={row.label} hint="Not connected to God Mode. Connect it on God Mode's screen in Paseo on this Mac." />;
+          }
+          const serverId = row.serverId;
+          const mine = connect.variables?.serverId === serverId;
+          return (
+            <SettingsAction
+              key={row.key}
+              label={row.label}
+              hint="Not connected to God Mode: Claude and ChatGPT cannot reach it yet."
+              actionLabel={mine && connect.isPending ? "Connecting…" : "Connect"}
+              disabled={connect.isPending}
+              onPress={() => connect.mutate({ serverId, label: row.label })}
+              error={mine && connect.isError ? errorText(connect.error) : null}
+            />
+          );
+        })}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+/** A Mac connected to God Mode: its state; Edit opens Disconnect, which takes it out of God Mode's reach only. */
+function ConnectedMacRow({ mainId, label, known, registration }: { mainId: string; label: string; known: boolean; registration: HostSummary }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const unlink = useMutation({
+    mutationFn: () => getPaseoClient(mainId).hosts.remove(registration.registrationId),
+    onSuccess: () => {
+      setOpen(false);
+      toast.show(`${label} is disconnected from God Mode`);
+      void client.invalidateQueries({ queryKey: MACS_KEY });
+    },
+  });
+  return (
+    <>
+      <SettingsAction
+        label={label}
+        hint={`Connected to God Mode · ${macState(registration)}`}
+        error={registration.status === "error" ? (registration.error?.message ?? "Paseo reports an error.") : null}
+        actionLabel={open ? "Done" : "Edit"}
+        onPress={() => setOpen(!open)}
+      />
+      {open ? (
+        <SettingsAction
+          label="Disconnect"
+          hint={`Claude and ChatGPT stop reaching ${label} at once. ${
+            known ? "It stays in Paseo, and Connect brings it back." : "Paseo here does not know this Mac, so Connect cannot bring it back."
+          }`}
+          actionLabel={unlink.isPending ? "Disconnecting…" : "Disconnect"}
+          disabled={unlink.isPending}
+          onPress={() => unlink.mutate()}
+          error={unlink.isError ? errorText(unlink.error) : null}
+        />
       ) : null}
     </>
   );

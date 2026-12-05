@@ -4,9 +4,11 @@
 // facts as fields (the tools' structuredContent).
 //
 // `target` says how to reach the daemon: url() and credential() are read on every
-// call, so a restarted daemon is picked up; secret signs confirmations.
-// Unsupported import path: keep @getpaseo/* pinned and re-run core/probe.mjs before bumping it.
+// call, so a restarted daemon is picked up; secret signs confirmations; host, when set,
+// names another of the user's Macs, reached through this Mac's Paseo (see Macs below).
+// Unsupported import paths: keep @getpaseo/* pinned and re-run core/probe.mjs before bumping it.
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import {
   activityData,
   activityText,
@@ -24,6 +26,10 @@ import {
   contextOf,
   describePermission,
   describeStep,
+  fromMac,
+  hasEveryWord,
+  hostsResult,
+  hostState,
   imageHint,
   imageMime,
   imageName,
@@ -55,6 +61,7 @@ import {
   subagentPage,
   subagentRef,
   toIso,
+  toMac,
   toolCallData,
   truncate,
   withImagePlaceholders,
@@ -128,9 +135,14 @@ const IMAGE_SCAN_CHATS = 8;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class PaseoOffline extends Error {}
+// Another Mac the call named is out of reach, and nothing ran there. The message names it.
+export class HostOffline extends Error {}
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
+// Runs fn(client, place) on the Mac the call is for: this one, or the one target.host names.
+// place.secret signs the confirmations issued there. A chat id this Mac does not know is looked
+// up on the other Macs, so a chat found there keeps working without naming its Mac again.
 async function withDaemon(target, fn) {
   const url = target?.url?.();
   if (!url) throw new PaseoOffline("Paseo is not running on this Mac, or it listens on a unix socket.");
@@ -150,10 +162,105 @@ async function withDaemon(target, fn) {
     throw new PaseoOffline(String(error?.message ?? error));
   }
   try {
-    return await fn(client);
+    const here = { secret: target.secret };
+    if (target.host) {
+      const picked = await pickMac(client, target.host);
+      if (picked.ask) return picked.ask;
+      return picked.mac.main ? await fn(client, here) : await onMac(client, picked.mac, target, fn);
+    }
+    const result = await fn(client, here);
+    return unknownChat(result) ? ((await chatElsewhere(client, target, fn)) ?? result) : result;
   } finally {
     await client.close().catch(() => {});
   }
+}
+
+// ---- Macs --------------------------------------------------------------------------------------
+// Other Macs are Paseo's connected hosts of this Mac's daemon (`paseo host add`, or Connect on God
+// Mode's screen). A call reaches one over a route: a session of that Mac's daemon carried by this
+// one, with the rights of the link, which are the owner's. Nothing ever falls back to another Mac.
+
+const ROUTE_TIMEOUT_MS = 5_000;
+
+// This Mac first, then the Macs connected to its Paseo, as list_hosts gives them.
+async function fetchMacs(client) {
+  const { self, hosts } = await client.listHosts();
+  return [{ name: self.label, main: true, serverId: self.serverId, status: "online", lastOnlineAt: null, error: null }, ...hosts.map(toMac)];
+}
+
+// The Mac a name means, or the question (tests drive it with a fake client): its exact name, or the
+// one Mac whose name has every word said. Stricter than a chat's name, since a word every Mac shares
+// ("Mac") must never send a call to the wrong one. Without a match every Mac comes back, so the
+// assistant can map the user's words ("ноутбук Анны") to a name ("Anna's MacBook Pro") and call again.
+export async function pickMac(client, query) {
+  const macs = await fetchMacs(client);
+  const exact = macs.filter((m) => normalize(m.name) === normalize(query));
+  const fits = exact.length ? exact : macs.filter((m) => hasEveryWord(m.name, query));
+  if (fits.length === 1) return { mac: fits[0] };
+  const names = macs.map((m) => (m.main ? `${m.name} (main)` : m.name));
+  const text =
+    fits.length > 1
+      ? candidatesText("Mac", query, fits.map((m) => m.name))
+      : `No Mac is called "${query}", so nothing was done. The user's Macs: ${names.join(", ")}. If the user's words mean one of them, call again with its name as host (leave host out for the main Mac); otherwise ask which one.${macs.length === 1 ? " Other Macs are added with Connect on God Mode's screen in Paseo." : ""}`;
+  return { ask: clarification("host", query, text, (fits.length > 1 ? fits : macs).map((m) => m.name)) };
+}
+
+// Runs fn on another Mac over a route of this Mac's daemon, and says the answer came from there.
+// Confirmations issued there are signed for that Mac alone.
+async function onMac(local, mac, target, fn) {
+  if (mac.status !== "online") throw new HostOffline(`${mac.name} is ${hostState(mac)}.`);
+  const scopeId = `god-mode-${crypto.randomUUID()}`;
+  let routeId;
+  try {
+    routeId = await within(local.openHostRoute(mac.serverId, scopeId), ROUTE_TIMEOUT_MS, "opening a route");
+  } catch (error) {
+    throw new HostOffline(`${mac.name} did not answer: ${String(error?.message ?? error)}.`);
+  }
+  const remote = new DaemonClient({
+    url: "ws://routed-host/ws",
+    clientId: scopeId,
+    clientType: "mcp",
+    connectTimeoutMs: CONNECT_TIMEOUT_MS,
+    transportFactory: createHostChannelTransport(local, mac.serverId, scopeId, routeId),
+    reconnect: { enabled: false },
+  });
+  try {
+    await remote.connect();
+  } catch (error) {
+    await remote.close().catch(() => {});
+    throw new HostOffline(`${mac.name} did not answer: ${String(error?.message ?? error)}.`);
+  }
+  try {
+    return fromMac(await fn(remote, { secret: `${target.secret}\nhost:${mac.serverId}` }), mac.name);
+  } finally {
+    await remote.close().catch(() => {});
+  }
+}
+
+const unknownChat = (result) => result?.data?.needs_clarification?.reason === "unknown_id";
+
+// A chat id this Mac does not know, tried on each online Mac in turn: the first that knows it runs
+// the call. Null when none does. A Mac that cannot be reached is skipped; nothing ran there.
+async function chatElsewhere(client, target, fn) {
+  let macs;
+  try {
+    macs = await fetchMacs(client);
+  } catch {
+    return null;
+  }
+  for (const mac of macs.filter((m) => !m.main && m.status === "online")) {
+    try {
+      const result = await onMac(client, mac, target, fn);
+      if (!unknownChat(result)) return result;
+    } catch (error) {
+      if (!(error instanceof HostOffline)) throw error;
+    }
+  }
+  return null;
+}
+
+export async function listHosts(target) {
+  return withDaemon({ ...target, host: undefined }, async (client) => hostsResult(await fetchMacs(client)));
 }
 
 // Runs fn over items with at most `limit` in flight; results keep their order.
@@ -1779,8 +1886,8 @@ export async function listSlashCommandsOn(client, { chat, query, limit = 60 } = 
 }
 
 export async function runSlashCommand(target, args = {}) {
-  // Confirmations are signed with the plugin's own secret.
-  return withDaemon(target, (client) => runSlashCommandOn(client, { ...args, secret: target.secret }));
+  // Confirmations are signed with the plugin's own secret, for the Mac they were issued on.
+  return withDaemon(target, (client, place) => runSlashCommandOn(client, { ...args, secret: place.secret }));
 }
 
 function commandQuestion(target, catalog, query, candidates) {
@@ -2040,8 +2147,8 @@ async function readTarget(client, entry, op, args) {
 }
 
 export async function pluginAction(target, args = {}) {
-  // Confirmations are signed with the plugin's own secret.
-  return withDaemon(target, (client) => pluginActionOn(client, { ...args, secret: target.secret }));
+  // Confirmations are signed with the plugin's own secret, for the Mac they were issued on.
+  return withDaemon(target, (client, place) => pluginActionOn(client, { ...args, secret: place.secret }));
 }
 
 // plugin_action over an open connection. A low-risk action runs at once; anything else runs only

@@ -2,6 +2,7 @@
 // gateway does. For trying changes before a reload.
 //
 //   node server/core/probe.mjs overview [--hours 12]
+//   node server/core/probe.mjs hosts
 //   node server/core/probe.mjs chats [--project P] [--status running|waiting|new|all] [--query Q] [--archived]
 //   node server/core/probe.mjs pinned [--project P] [--query Q]
 //   node server/core/probe.mjs read <chat> [--view text|commands|thinking] [--turn 1] [--turns 3] [--max N]
@@ -27,6 +28,7 @@
 //   node server/core/probe.mjs commands <chat> [--query Q] [--limit 60]
 //   node server/core/probe.mjs command <chat> <name> [args…] [--if-busy interrupt] [--confirm TOKEN]
 //
+// --host NAME runs a command on another Mac connected to this Mac's Paseo, as the tools' host does.
 // --json prints the structured data instead of the text; images print their size, never their
 // bytes, and --save writes them to DIR to look at. It connects with the daemon's local credential
 // (PASEO_HOME, default ~/.paseo), which is never printed.
@@ -38,6 +40,7 @@ import {
   answerQuestions,
   archiveChat,
   listChats,
+  listHosts,
   listModels,
   listPinnedChats,
   listSlashCommands,
@@ -94,6 +97,7 @@ const { values, positionals } = parseArgs({
     answers: { type: "string" },
     confirm: { type: "string" },
     workspace: { type: "string" },
+    host: { type: "string" },
     json: { type: "boolean" },
   },
 });
@@ -101,11 +105,12 @@ const { values, positionals } = parseArgs({
 const [command, first, ...rest] = positionals;
 const number = (value, fallback) => (value === undefined ? fallback : Number(value));
 // Confirmations the probe issues are signed with its own secret and work only in the probe.
-const daemon = localDaemon({ secret: "god-mode-probe" });
+const daemon = { ...localDaemon({ secret: "god-mode-probe" }), host: values.host };
 const startedAt = Date.now();
 
 const operations = {
   overview: () => overview(daemon, { hours: number(values.hours, 12) }),
+  hosts: () => listHosts(daemon),
   chats: () =>
     listChats(daemon, {
       project: values.project,

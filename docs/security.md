@@ -161,6 +161,32 @@ the user's own words. The same applies to anything else the assistant reads in t
 mail or web pages from its other connectors: if you mix those with God Mode, keep the assistant's
 approvals on for God Mode's writes.
 
+## Other Macs
+
+A Mac connected on God Mode's screen ([how](architecture.md#other-macs)) is driven through the main
+Mac's Paseo.
+
+- **Owner access there too.** The main Mac's daemon connects to the other Mac as a paired app does, so
+  everything God Mode can do on the main Mac it can do there, for the same Claude and ChatGPT
+  connections. Connect only a Mac you would hand over like this one.
+- **Where its key lives.** Connect reads the connection the Paseo app keeps for that Mac (its relay link
+  with the daemon's public key, or its direct address, and the daemon's password if it has one) from the
+  app's storage on the device where it is pressed, and hands it to the main Mac's daemon over the app's
+  own connection to it. Paseo keeps it in `~/.paseo/hosts.json`, readable by your user only, in plain
+  text like every connected host. God Mode keeps no copy and never logs, shows or sends it.
+  Disconnect, under the Mac's Edit on God Mode's screen, takes it away, and Paseo deletes its
+  connection; so does `paseo host rm <id>` on the main Mac.
+- **The main Mac is the only way in.** Claude and ChatGPT never reach another Mac themselves: every
+  call goes through the main Mac's address, God Mode and Paseo, and when the main Mac sleeps no Mac
+  answers.
+- **Confirmations are bound to their Mac.** A confirmation given for another Mac is signed with God
+  Mode's secret and that Mac's server id, so it runs only there: one given on another Mac is refused on
+  the main one, and the other way round.
+- **Nothing moves to another Mac.** A call for a Mac that is asleep or unreachable fails with its name,
+  and a name that fits several Macs or none changes nothing. The only call without `host` that reaches
+  another Mac names a whole chat id the main Mac does not know: it is looked for on the Macs that are
+  online, and only the Mac that has that chat answers.
+
 ## What leaves your Mac
 
 - Tool results go to Claude or ChatGPT, through Cloudflare, like the chat text you ask about. Pictures
@@ -182,6 +208,7 @@ approvals on for God Mode's writes.
 | `send_message` to an archived chat an active one now stands in for | `outcome: "archived"`, `delivered: false`, the active chats with its title in `same_title`. |
 | The Mac asleep or offline | The address does not answer, and the assistant reports that it cannot reach God Mode. Nothing runs. |
 | Paseo restarting while the Mac is up | "Paseo is offline: the computer running it is probably asleep or disconnected." A write adds "Nothing was sent." |
+| Another Mac asleep, offline or unreachable | The Mac by its name: "Anna’s MacBook Pro is offline: probably asleep or disconnected, last online 3 h ago." (or "… did not answer: …"). A write adds "Nothing was sent." Nothing runs on any other Mac. |
 | A request that failed on the way | "Paseo request failed: …"; a write adds "Unknown whether it took effect: never say it did." |
 | A plugin that said it did not do it | `outcome: "refused"`, `delivered: false` and the reason (a read: `refused: true`). |
 | A busy agent | `send_message` answers `busy`, `delivered: false`, and asks whether to add the message to the current work or interrupt; `run_slash_command` answers `busy` and asks whether to interrupt. |

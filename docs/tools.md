@@ -1,7 +1,7 @@
 # The tools
 
 God Mode's gateway on the Mac is an MCP server, and Claude and ChatGPT connect to the same one.
-These are its 25 tools, as `tools/list` returns them. Each answer is text for the assistant to read
+These are its 26 tools, as `tools/list` returns them. Each answer is text for the assistant to read
 or speak, plus the same facts as `structuredContent` matching the tool's `outputSchema`. ChatGPT
 gives its model both; Claude's model sees only the text. Claude also shows its model the server
 instructions only after the first tool call, attached to a result, so the rules that matter are in
@@ -9,11 +9,13 @@ the tool descriptions. Those live in [`server/core/mcp.mjs`](../server/core/mcp.
 
 ## Reference
 
-Kind is taken from the tool's annotations. `*` marks a required argument.
+Kind is taken from the tool's annotations. `*` marks a required argument. Every tool but `list_hosts`
+and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Conventions](#conventions)).
 
 | Tool | Kind | Arguments | What it is for |
 | --- | --- | --- | --- |
 | `overview` | read | `hours` | What is going on: chats waiting for an approval, running chats with their running subagents, chats finished with an unread reply, and the projects. |
+| `list_hosts` | read | none | The user's Macs God Mode reaches: the main one, where God Mode runs, and the Macs connected to its Paseo, each with its name, `main`, and whether it is online or asleep. The names are what `host` takes. |
 | `list_chats` | read | `project`, `status` (running, waiting, new, all), `query`, `include_archived`, `limit` | Find chats by title, project or state that are not in the conversation yet. |
 | `list_pinned_chats` | read | `project`, `query` | The chats in the Pinned section at the top of Paseo's sidebar, across every project, latest pin first; also the way to a chat the user picks by its pin. |
 | `read_chat` | read | `chat`*, `view` (text, commands, thinking), `turn`, `turns`, `max_chars`, `offset` (commands) | What a chat said (the latest turn, or the last N at once), the commands it ran, or the agent's reasoning. A digest: it says what it cut and points to `read_message`; view commands pages a turn's earlier calls by `offset`. |
@@ -57,6 +59,26 @@ Kind is taken from the tool's annotations. `*` marks a required argument.
   already read or used exactly that chat. Names resolve among active chats only: the archive is searched only when the user asks (`include_archived` of
   `list_chats` and `search_messages`), and an archived chat is then reached by its id. Projects are
   matched by name too, and a project that matches nothing lists all of them.
+- **Other Macs.** God Mode runs on one Mac, the main one, and reaches every other Mac connected to that
+  Mac's Paseo (Paseo's connected hosts; God Mode's screen connects and disconnects them, see
+  [architecture.md](architecture.md#other-macs)). `list_hosts` names them, the main one first, each with
+  `main` and its `status`: `online`; `offline`, usually asleep, with when it was last online;
+  `connecting`, Paseo trying to reach it; `error`, with Paseo's message; `disabled`, switched off in
+  Paseo. Every other tool but `get_logs` takes `host`, a Mac's name from `list_hosts` or the user's words
+  for it, and does the same thing on that Mac, with its chats, projects, plugins and catalog, over
+  Paseo's route to it; left out, the call goes to the main Mac. A name picks a Mac when it is the whole
+  name, or when every word of it is in the name of that Mac alone, as words match in chat names
+  ("Anna" is in "Anna’s MacBook Pro"); never by half of its words. A name that fits several Macs (a
+  word they share, like "Mac") or none changes nothing and comes back as `needs_clarification` with kind
+  `host` and the Macs to choose from, so the assistant maps the user's words ("Anna's laptop") to one
+  of them or asks. An answer from another Mac starts with `On <name>: ` and carries `host`. A Mac that is
+  not online answers with an error that names it and its state, and a write adds "Nothing was sent."; a
+  Mac that just woke is reached again once Paseo has reconnected to it, within about 30 seconds. A call
+  is never moved to another Mac, with one exception that cannot pick the wrong chat: a whole chat id the
+  main Mac does not know (`unknown_id`) is looked for on the other Macs that are online, and the Mac that
+  has the chat answers. A confirmation (`plugin_action`, `run_slash_command`) is signed for the Mac it
+  was given on and runs only there. Once the user moves to another Mac, the assistant passes its `host`
+  on every call until they name another.
 - **Reading one message.** `read_chat` is a digest: it cuts the user's own message at 300 characters
   (200 when several turns are read), fits the agent's reply to `max_chars` (6000 at most is used)
   and says what it cut: `user_text_truncated`, `agent_text_truncated` and `omitted_messages`, with

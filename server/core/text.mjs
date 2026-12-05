@@ -37,6 +37,12 @@ function overlap(queryWords, text) {
   return hits.length / queryWords.length;
 }
 
+// Whether every word of query is in text, as sameWord counts it.
+export function hasEveryWord(text, query) {
+  const queryWords = words(query);
+  return queryWords.length > 0 && overlap(queryWords, text) === 1;
+}
+
 // Finds what a spoken or typed reference points at. Items must already be in
 // recency order, which breaks ties. Order of precedence: an id or an id prefix
 // of 6+ characters (the "#a1b2c3d" form), an exact name, then the best word
@@ -1156,4 +1162,60 @@ export function messageText({ chatLine, found, mode, window, size, asked = 0 }) 
   // A subagent's message belongs to the subagent, not to a turn of the chat.
   const where = found.turn === undefined ? "" : `, turn ${found.turn} of ${found.total} counted from the latest`;
   return [chatLine, `${who}${where}: ${range}`, ...around, ...(shown > 0 ? ["", window.text] : []), ...images].join("\n");
+}
+
+// ---- Macs ---------------------------------------------------------------------------------------
+// The user's Macs: the one God Mode runs on (main) and the ones connected to its Paseo (Paseo's
+// connected hosts). A host Paseo has not reached yet has no server id, and maybe no label.
+
+export function toMac(host) {
+  return {
+    name: host.label ?? host.serverId ?? host.registrationId,
+    main: false,
+    serverId: host.serverId,
+    status: host.status,
+    lastOnlineAt: host.lastOnlineAt ?? null,
+    error: host.error?.message ?? null,
+  };
+}
+
+const MAC_STATES = {
+  online: () => "online",
+  offline: (mac, now) => `offline: probably asleep or disconnected${mac.lastOnlineAt ? `, last online ${ago(mac.lastOnlineAt, now)}` : ""}`,
+  connecting: (mac, now) => `offline: Paseo is trying to reach it, it may be asleep${mac.lastOnlineAt ? `; last online ${ago(mac.lastOnlineAt, now)}` : ""}`,
+  error: (mac) => `unreachable: ${mac.error ?? "Paseo reports an error"}`,
+  disabled: () => "switched off in Paseo",
+};
+
+export function hostState(mac, now = Date.now()) {
+  return (MAC_STATES[mac.status] ?? MAC_STATES.offline)(mac, now);
+}
+
+// An answer from another Mac says so: its text starts with the Mac's name, and data.host names it.
+export function fromMac(result, name) {
+  const outcome = typeof result === "string" ? { text: result } : result;
+  const mark = (value) => (typeof value === "string" ? `On ${name}: ${value}` : value);
+  return { ...outcome, text: mark(outcome.text), ...(outcome.error === undefined ? {} : { error: mark(outcome.error) }), data: { ...outcome.data, host: name } };
+}
+
+// list_hosts: every Mac, the main one first, and whether it can be reached now.
+export function hostsResult(macs, now = Date.now()) {
+  const lines = macs.map((m) => `- ${m.name}${m.main ? " (main)" : ""}: ${hostState(m, now)}`);
+  const hint =
+    macs.length > 1
+      ? "Every other tool takes a Mac's name as host; leave host out for the main Mac."
+      : "No other Mac is connected: the user adds one with Connect on God Mode's screen in Paseo.";
+  return {
+    text: [`${macs.length} Mac${macs.length === 1 ? "" : "s"}:`, ...lines, hint].join("\n"),
+    data: {
+      hosts: macs.map((m) => ({
+        name: m.name,
+        main: m.main,
+        status: m.status,
+        last_online_at: m.main ? null : m.lastOnlineAt,
+        last_online_ago: !m.main && m.lastOnlineAt ? ago(m.lastOnlineAt, now) : null,
+        error: m.error ?? null,
+      })),
+    },
+  };
 }

@@ -2,7 +2,7 @@
 // assistant (Claude or ChatGPT) reads, and JSON-RPC dispatch. Kept free of server
 // APIs so it runs under node --test; the plugin's gateway wires in the daemon,
 // the operations and the call log.
-import { PaseoOffline } from "./paseo.mjs";
+import { HostOffline, PaseoOffline } from "./paseo.mjs";
 import { VERSION } from "./version.mjs";
 import { MESSAGE_KINDS, MESSAGE_MODES, MESSAGE_PAGE, MESSAGE_PIECE, MESSAGE_ROLES, parseMessageRef, truncate } from "./text.mjs";
 import { IMAGES_WIDGET_HTML } from "./widget.mjs";
@@ -48,6 +48,7 @@ export function buildInstructions(config) {
     "Name chats as the results name them; never read ids, hashes or links aloud. The brackets after a name ([id …], [workspace …], [message_id …], [request …], [confirmation …]) hold what the next call takes: pass them, never say them.",
     'Before allowing a request, stopping or archiving a chat, the user must have heard exactly what will happen and said yes; "allow it" right after you read the request out is that yes.',
     "Answer in the user's language, in one or two sentences unless they ask for more.",
+    "The user may have several Macs (list_hosts): a call goes to the main one unless host names another. Once the user moves to another Mac, pass its host on every call until they name another; an answer from there starts with its name.",
     COMMAND_HINTS.ru,
     DICTATION_HINTS.ru,
   ];
@@ -63,6 +64,11 @@ const CHAT = {
 };
 const PROJECT = { type: "string", description: "The project name as listed, or as the user said it." };
 const INCLUDE_ARCHIVED = { type: "boolean", description: "Also look in archived chats. Default false." };
+const HOST = {
+  type: "string",
+  description:
+    "Which of the user's Macs: its name from list_hosts, or the user's words for it. Leave it out for the main Mac, the one God Mode runs on.",
+};
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
@@ -123,6 +129,27 @@ const CLARIFY_OUT = {
     },
     candidates: { type: "array", items: {} },
   },
+};
+
+// Set on an answer from another of the user's Macs.
+const ON_MAC = { type: "string", description: "The Mac this answer comes from, when it is not the main one." };
+
+// One of the user's Macs, as list_hosts gives it.
+const MAC_OUT = {
+  type: "object",
+  properties: {
+    name: { type: "string", description: "Pass it as host to the other tools." },
+    main: { type: "boolean", description: "true: the Mac God Mode runs on; a call without host goes to it." },
+    status: {
+      type: "string",
+      enum: ["online", "offline", "connecting", "error", "disabled"],
+      description: "online: reachable now. offline: asleep or disconnected. connecting: Paseo is trying to reach it, it may be asleep. error: unreachable, error says why. disabled: switched off in Paseo.",
+    },
+    last_online_at: time,
+    last_online_ago: nullableString,
+    error: nullableString,
+  },
+  required: ["name", "main", "status"],
 };
 
 // A row of Paseo's Pinned section: Paseo pins a workspace, and the row holds its chats.
@@ -220,6 +247,7 @@ const OUTCOME_OUT = {
     delivered: { type: "boolean", description: "true: it reached the agent, never send it again. false: nothing was sent (busy, archived)." },
     same_title: { type: "array", items: CHAT_OUT, description: "archived: the active chats with that archived chat's title, most likely its continuation." },
     needs_clarification: CLARIFY_OUT,
+    host: ON_MAC,
   },
 };
 
@@ -409,7 +437,7 @@ const SKIPPED_IMAGE = {
   },
 };
 
-const object = (properties) => ({ type: "object", properties: { ...properties, needs_clarification: CLARIFY_OUT } });
+const object = (properties) => ({ type: "object", properties: { ...properties, needs_clarification: CLARIFY_OUT, host: ON_MAC } });
 
 // What rename_chat and rename_workspace answer: the names Paseo showed before and shows after.
 const RENAME_OUT = {
@@ -525,6 +553,10 @@ const WIDGET_META = {
 
 // ---- Tools ------------------------------------------------------------------
 
+// Every tool but list_hosts and get_logs works on any of the user's Macs: host picks one.
+const MAIN_MAC_ONLY = new Set(["list_hosts", "get_logs"]);
+const onAnyMac = (tool) => (MAIN_MAC_ONLY.has(tool.name) ? tool : { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, host: HOST } } });
+
 export const TOOLS = [
   {
     name: "overview",
@@ -542,6 +574,14 @@ export const TOOLS = [
       new: { type: "array", items: CHAT_OUT },
       projects: { type: "array", items: { type: "object", properties: { name: { type: "string" }, chats: { type: "integer" } } } },
     }),
+    annotations: readOnly,
+  },
+  {
+    name: "list_hosts",
+    description:
+      "Use this when the user asks which computers there are, or names one this conversation has not listed yet (\"on Anna's laptop…\", \"on the main Mac\"). Lists the user's Macs God Mode reaches: the main one, where God Mode runs, and the Macs connected to its Paseo, each with its name and whether it is online or asleep. Every other tool takes a name from here as host.",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: object({ hosts: { type: "array", items: MAC_OUT } }),
     annotations: readOnly,
   },
   {
@@ -1170,7 +1210,7 @@ export const TOOLS = [
     },
     annotations: readOnly,
   },
-];
+].map(onAnyMac);
 
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 // resources: the show_images widget.
@@ -1203,11 +1243,15 @@ function messageArguments(args) {
 // Maps a tool call to its operation. Returns the operation's { text, data },
 // or { invalid } for bad arguments.
 async function dispatch(name, args, config, ops, log, caller) {
-  const target = config.daemon;
+  if (args.host !== undefined && typeof args.host !== "string") return { invalid: "host must be a Mac's name from list_hosts." };
+  // Another of the user's Macs, by name; empty or left out: the main Mac.
+  const target = args.host?.trim() ? { ...config.daemon, host: args.host.trim() } : config.daemon;
   const need = (...names) => requireStrings(args, names);
   switch (name) {
     case "overview":
       return ops.overview(target, { hours: args.hours ?? 12 });
+    case "list_hosts":
+      return ops.listHosts(config.daemon);
     case "list_chats":
       return ops.listChats(target, {
         project: args.project,
@@ -1395,6 +1439,7 @@ export function createMcpHandler({ config, ops, log, caller }) {
     } catch (error) {
       const message = String(error?.message ?? "unknown error");
       const write = WRITES.has(name);
+      if (error instanceof HostOffline) return { error: `${message}${write ? " Nothing was sent." : ""}`, detail: message };
       return error instanceof PaseoOffline
         ? { error: `Paseo is offline: the computer running it is probably asleep or disconnected.${write ? " Nothing was sent." : ""}`, detail: message }
         : { error: `Paseo request failed: ${truncate(message, 200)}${write ? " Unknown whether it took effect: never say it did." : ""}`, detail: message };

@@ -17,27 +17,28 @@ flowchart LR
         daemon --> plugins["Paseo plugins<br/>(meta.describe)"]
         screen["God Mode's screen<br/>in the sidebar"] --- gateway
     end
+    daemon -->|"connected hosts"| others["Your other Macs<br/>(their Paseo)"]
 ```
 
 ## Components
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Screen | `client/home.tsx`, `index.client.tsx` | The sidebar row and the screen: the address, a row per Claude and ChatGPT account, Connect for each assistant, the voice buttons. |
+| Screen | `client/home.tsx`, `index.client.tsx` | The sidebar row and the screen: the address, a row per Claude and ChatGPT account, Connect for each assistant, the voice buttons, the other Macs with their Connect. |
 | Plugin server | `index.server.ts` | Starts the gateway and the tunnel with the plugin and answers the screen's RPCs. |
 | Gateway | `server/gateway/http.ts`, `service.ts` | HTTP on 127.0.0.1:47860: OAuth discovery and endpoints, the link Connect opens, the sign-in page, `/mcp`. |
 | OAuth | `server/gateway/oauth.ts` | Registrations, the links from Connect and the browsers they signed in, the sign-in code, tokens (stored as hashes), refresh rotation, named connections. |
 | Call log | `server/gateway/calllog.ts` | One JSON line per tool call in `~/.paseo/god-mode/calls.jsonl`, read by `get_logs`. |
 | Tunnel | `server/tunnel/cloudflared.ts` | Installs `cloudflared`, signs in, creates the tunnel and its hostname, keeps it running until Disconnect. |
 | Tools and rules | `server/core/mcp.mjs` | Instructions, tool metadata, dispatch, deadlines, logging hooks. |
-| Paseo operations | `server/core/paseo.mjs`, `local.mjs` | One local connection per call: chats, turns, activity, images, writes, models, slash commands, plugins. |
+| Paseo operations | `server/core/paseo.mjs`, `local.mjs` | One local connection per call: chats, turns, activity, images, writes, models, slash commands, plugins; the route to another Mac. |
 | Plugin contract | `server/core/capabilities.mjs` | Checks `meta.describe` answers, resolves names, checks arguments, trims answers, signs confirmations. |
 | Slash commands | `server/core/slash.mjs` | Which of a chat's commands run, at what risk and how. |
 | Models | `server/core/models.mjs` | Paseo's runtime catalog: matching what the user named, defaults that fit, what `list_models` shows. |
 | Text | `server/core/text.mjs` | Name matching and the short text the assistant reads or speaks. |
 | Images widget | `server/core/widget.mjs` | The MCP Apps view `show_images` uses. |
 | Voice button | `client/voice-button*.tsx`, `server/voice-button/` | The optional button that opens ChatGPT's voice chat. |
-| Contracts | `shared/` | The RPC contracts between the screen and the plugin server, and the version. |
+| Contracts | `shared/` | The RPC contracts between the screen and the plugin server, the version, and the app's stored connection to another Mac (`macs.ts`). |
 
 The core is plain JavaScript without server APIs, so it runs in the plugin and under `node --test`.
 
@@ -98,6 +99,7 @@ sequenceDiagram
   arrived, and `read_chat` tells what the agent said.
 - The daemon's address comes from `~/.paseo/paseo.pid` (or `PASEO_LISTEN`), its credential from
   `~/.paseo/local-credential`; both are read on every call.
+- With `host`, the same call goes on to another Mac through this daemon: [Other Macs](#other-macs).
 
 ## A plugin action that asks first
 
@@ -122,6 +124,50 @@ sequenceDiagram
 ```
 
 Details: [plugin-tools.md](plugin-tools.md); guarantees: [security.md](security.md).
+
+## Other Macs
+
+God Mode runs on one Mac, the main one, and reaches the others through its Paseo: Paseo's connected
+hosts are the daemons the main Mac's daemon keeps a connection to, through Paseo's relay or directly,
+listed in `~/.paseo/hosts.json`.
+
+```mermaid
+sequenceDiagram
+    participant S as God Mode's screen
+    participant C as Core
+    participant D as Paseo daemon (main Mac)
+    participant H as Paseo daemon (other Mac)
+    S->>S: Connect: the app's stored connection to that Mac
+    S->>D: hosts.add (connection, name, source key)
+    D->>H: connects, and stays connected
+    Note over C,H: later, a tool call with host
+    C->>D: connect, list the hosts, pick the Mac by its name
+    C->>D: open a route to that Mac
+    C->>H: the same requests as on the main Mac, through the route
+    H-->>C: answers
+    C-->>C: the answer, marked with the Mac's name
+```
+
+- **Connect and Disconnect.** The screen lists the Macs the Paseo app on that device knows, and whether each is
+  connected to God Mode: registered in the main daemon's connected hosts, found by its server id or by
+  God Mode's source key. Connect reads the connection the app keeps for that Mac from the app's
+  storage (`@paseo:daemon-registry` in localStorage), turns it into the connection string
+  `paseo host add` takes (`shared/macs.ts`) and adds it to the main daemon; pressing it again finds the
+  same registration. From then on the main daemon keeps the connection, with the app closed too. The
+  app's storage is not an API: Connect reads it as Paseo 0.19 keeps it, and an update may change it.
+  Apps from before Paseo's host API show no Other Macs section, and apps without localStorage
+  (iPhone, Android) show the Macs and their state but no Connect. Disconnect, under a connected
+  Mac's Edit, removes that registration from the main daemon: Claude and ChatGPT stop reaching the
+  Mac, and the app keeps its own connection to it, so Connect brings it back.
+- **A call with `host`.** The core connects to the main daemon as for any call and reads its hosts
+  (`hosts.list`, which names the main Mac too). It picks the Mac by its name
+  ([rules](tools.md#conventions)); the main Mac is used directly. For another Mac it opens a route
+  through the main daemon (`hosts.route.open`, 5 seconds at most) and runs the same operations with a
+  second client over it, then closes both. A Mac that is not online fails at once, with its name and
+  state.
+- **What the other Mac sees.** The main daemon connects to it as a paired app would, so God Mode has
+  the same owner access there as on the main Mac; confirmations are bound to the Mac they were given
+  on ([security](security.md#other-macs)).
 
 ## The tunnel
 
@@ -157,7 +203,7 @@ server/gateway/                     HTTP, OAuth, the call log, the service that 
 server/tunnel/                      cloudflared: install, sign-in, create, run
 server/core/                        the MCP core: tools, rules, Paseo operations (plain JS, node --test)
 server/voice-button/                launching ChatGPT's voice chat on a Mac
-shared/                             RPC contracts and the version
+shared/                             RPC contracts, the version, the app's connection to another Mac
 eval/                               the tool-selection eval
 docs/                               this documentation
 ```

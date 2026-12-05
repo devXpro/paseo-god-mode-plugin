@@ -78,6 +78,7 @@ flowchart LR
     gateway --> daemon["Paseo daemon"]
     daemon --> agents["Claude Code, Codex,<br/>every agent"]
     daemon --> plugins["Your Paseo plugins"]
+    daemon --> macs["Your other Macs,<br/>through their Paseo"]
 ```
 
 - **God Mode is the MCP server.** It runs inside Paseo on your Mac and answers Claude and ChatGPT at one
@@ -89,6 +90,9 @@ flowchart LR
   Mode's screen). Every account is a connection of its own that you can rename or disconnect there.
 - **Paseo is reached directly**, on the same Mac, with the daemon's local credential: nothing about
   Paseo leaves the Mac except the answers you ask for.
+- **Your other Macs come through this one.** Connect another Mac once on God Mode's screen and this
+  Mac's Paseo keeps the connection to it; then name the Mac in what you ask. Disconnect there takes
+  it back out.
 
 More: [architecture](docs/architecture.md).
 
@@ -106,6 +110,8 @@ From Claude or ChatGPT, by voice or in a chat:
 - **Run their slash commands** — `/compact`, `/code-review`, your own commands, in Claude Code and
   Codex chats; anything risky is read back to you first, and what cannot run says why.
 - **Drive your other Paseo plugins** — anything beyond a harmless change is read back to you first.
+- **Work on your other Macs** — connect one with a single button on God Mode's screen, then name it:
+  *"on Anna's laptop, start a chat in X"*; its chats, agents and plugins answer as this Mac's do.
 
 Every tool, with its arguments and rules: [docs/tools.md](docs/tools.md).
 
@@ -122,6 +128,8 @@ Every tool, with its arguments and rules: [docs/tools.md](docs/tools.md).
   Anthropic and OpenAI see what you ask their assistant to read, as with any connector.
 - **Writes happen only on your command.** Approvals, stops and archiving are read back to you first,
   and plugin actions above low risk run only with a confirmation bound to their exact arguments.
+- **Another Mac you connect gets the same control**, always through this Mac: Paseo keeps its
+  connection here, and a confirmation works only on the Mac it was given for.
 - **When your Mac is asleep or offline**, nothing answers and nothing changes.
 
 What each part protects, and what it does not: [security](docs/security.md).

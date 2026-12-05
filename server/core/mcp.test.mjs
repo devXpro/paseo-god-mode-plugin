@@ -2,10 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createMcpHandler, readConfig, TOOLS } from "./mcp.mjs";
-import { PaseoOffline } from "./paseo.mjs";
+import { HostOffline, PaseoOffline } from "./paseo.mjs";
 import { VERSION } from "./version.mjs";
 import { changeResult } from "./models.mjs";
-import { chatData, chatRenameResult, pinnedResult, pinResult, rowQuestion, rowsQuestion, workspaceRenameResult } from "./text.mjs";
+import { chatData, chatRenameResult, fromMac, hostsResult, pinnedResult, pinResult, rowQuestion, rowsQuestion, toMac, workspaceRenameResult } from "./text.mjs";
 
 const SECRET = "https://app.paseo.sh/#offer=secret-offer";
 
@@ -32,7 +32,7 @@ function fakeOps(overrides = {}) {
     return overrides[name] ? overrides[name](args) : { text: `${name} ok`, data: { echo: name } };
   };
   const ops = Object.fromEntries(
-    ["overview", "listChats", "listPinnedChats", "readChat", "readMessage", "readActivity", "showImages", "searchMessages", "listModels", "startChat", "sendMessage", "readApproval", "answerApproval", "answerQuestions", "stopChat", "archiveChat", "pinChat", "renameChat", "renameWorkspace", "setChatModel", "listSlashCommands", "runSlashCommand", "pluginRead", "pluginAction"].map((n) => [n, op(n)]),
+    ["overview", "listHosts", "listChats", "listPinnedChats", "readChat", "readMessage", "readActivity", "showImages", "searchMessages", "listModels", "startChat", "sendMessage", "readApproval", "answerApproval", "answerQuestions", "stopChat", "archiveChat", "pinChat", "renameChat", "renameWorkspace", "setChatModel", "listSlashCommands", "runSlashCommand", "pluginRead", "pluginAction"].map((n) => [n, op(n)]),
   );
   return { ops, calls };
 }
@@ -154,12 +154,13 @@ test("initialize negotiates the protocol version", async () => {
   assert.equal((await handle(rpc("initialize", { protocolVersion: "1999-01-01" }))).result.protocolVersion, "2025-06-18");
 });
 
-test("tools/list exposes twenty-five tools, output schemas and honest annotations", async () => {
+test("tools/list exposes twenty-six tools, output schemas and honest annotations", async () => {
   const { result } = await createMcpHandler({ config: readConfig({}), ops: fakeOps().ops })(rpc("tools/list"));
   assert.deepEqual(
     result.tools.map((t) => t.name),
     [
       "overview",
+      "list_hosts",
       "list_chats",
       "list_pinned_chats",
       "read_chat",
@@ -239,7 +240,7 @@ test("tools/list exposes twenty-five tools, output schemas and honest annotation
   assert.equal(byName.set_chat_model.annotations.destructiveHint, false, "one more call puts it back");
   assert.equal(byName.set_chat_model.annotations.idempotentHint, true, "a model already set is left alone");
   assert.deepEqual(byName.set_chat_model.inputSchema.required, ["chat"], "model, thinking or both: the call checks that");
-  assert.deepEqual(Object.keys(byName.set_chat_model.inputSchema.properties), ["chat", "model", "thinking"], "no site defaults, no mode: only what is asked");
+  assert.deepEqual(Object.keys(byName.set_chat_model.inputSchema.properties), ["chat", "model", "thinking", "host"], "no site defaults, no mode: only what is asked, on the Mac asked");
   assert.deepEqual(byName.set_chat_model.outputSchema.properties.outcome.enum, ["changed", "partial", "unchanged", "archived", "other_runtime", "unavailable", "error"]);
   assert.deepEqual(byName.start_chat.inputSchema.required, ["prompt"], "a project, or an existing workspace in its place");
   assert.ok(byName.start_chat.inputSchema.properties.workspace, "start_chat can open a chat in an existing workspace");
@@ -761,6 +762,61 @@ test("an offline daemon becomes one sentence, logged with the detail", async () 
   assert.equal(log.rows[0].ok, false);
 });
 
+test("every tool but list_hosts and get_logs takes host, and declares it in its answer", () => {
+  for (const tool of TOOLS) {
+    const onMainOnly = tool.name === "list_hosts" || tool.name === "get_logs";
+    assert.equal(Boolean(tool.inputSchema.properties.host), !onMainOnly, `${tool.name} host`);
+    assert.ok(!tool.inputSchema.required?.includes("host"), `${tool.name}: host is optional`);
+    if (tool.outputSchema && !onMainOnly) assert.ok(tool.outputSchema.properties.host, `${tool.name} answers say their Mac`);
+  }
+  const byName = Object.fromEntries(TOOLS.map((t) => [t.name, t]));
+  assert.deepEqual(byName.list_hosts.inputSchema, { type: "object", properties: {} });
+  assert.equal(byName.list_hosts.annotations.readOnlyHint, true);
+  assert.deepEqual(byName.list_hosts.outputSchema.properties.hosts.items.required, ["name", "main", "status"]);
+  assert.match(byName.list_hosts.description, /names one this conversation has not listed yet/);
+  assert.match(byName.read_chat.inputSchema.properties.host.description, /Leave it out for the main Mac/);
+});
+
+test("host goes to the operation with the daemon; blank means the main Mac and list_hosts always asks the main one", async () => {
+  const { ops, calls } = fakeOps();
+  const handle = createMcpHandler({ config: configured(), ops });
+  await handle(call("overview", { host: " Anna’s MacBook Pro " }));
+  await handle(call("plugin_read", { plugin: "caffeine", host: "Anna" }));
+  await handle(call("send_message", { chat: "fleet", text: "go", host: "Anna" }));
+  await handle(call("read_chat", { chat: "fleet", host: "  " }));
+  await handle(call("list_hosts", { host: "Anna" }));
+  assert.deepEqual(
+    calls.map((c) => [c.name, c.url.host]),
+    [
+      ["overview", "Anna’s MacBook Pro"],
+      ["pluginRead", "Anna"],
+      ["sendMessage", "Anna"],
+      ["readChat", undefined],
+      ["listHosts", undefined],
+    ],
+  );
+  assert.equal(calls[0].url.secret, SECRET, "the daemon and its secret travel with the host");
+  assert.equal(calls[0].url.url(), DAEMON.url());
+  assert.equal(calls[3].url, DAEMON, "no host: the daemon as configured");
+  const bad = await handle(call("overview", { host: 7 }));
+  assert.equal(bad.error?.code, -32602);
+  assert.equal(calls.length, 5, "nothing ran for a host that is not text");
+});
+
+test("another Mac out of reach is named, and a write says nothing was sent", async () => {
+  const asleep = () => {
+    throw new HostOffline("Anna’s MacBook Pro is offline: probably asleep or disconnected, last online 3 h ago.");
+  };
+  const { ops } = fakeOps({ overview: asleep, startChat: asleep });
+  const handle = createMcpHandler({ config: configured(), ops });
+  const read = await handle(call("overview", { host: "Anna" }));
+  assert.equal(read.result.isError, true);
+  assert.equal(read.result.content[0].text, "Anna’s MacBook Pro is offline: probably asleep or disconnected, last online 3 h ago.");
+  const write = await handle(call("start_chat", { project: "proxy", prompt: "go", host: "Anna" }));
+  assert.equal(write.result.content[0].text, "Anna’s MacBook Pro is offline: probably asleep or disconnected, last online 3 h ago. Nothing was sent.");
+  assert.doesNotMatch(write.result.content[0].text, /Paseo is offline/, "the main Mac is fine");
+});
+
 test("long arguments are cut before they reach the log", async () => {
   const log = fakeLog();
   await createMcpHandler({ config: configured(), ops: fakeOps().ops, log })(call("send_message", { chat: "#a22524f", text: "x".repeat(2000) }));
@@ -1136,6 +1192,18 @@ test("the shapes the operations produce match the declared output schemas", () =
     ["start_chat", { chat_id: sampleChat.id, short_id: "a22524f", project: "proxy", workspace_id: "wks_new", new_workspace: true, outcome: "not_waiting", delivered: true }],
     ["start_chat", rowsQuestion("fleet", "same_name", rows).data],
     ["start_chat", rowsQuestion("zebra", "no_match", rows).data],
+  );
+  // The user's Macs, and answers from another Mac.
+  const anna = toMac({ registrationId: "hr_1", serverId: "srv_m", label: "Anna’s MacBook Pro", status: "offline", lastOnlineAt: "2026-10-16T13:00:00Z", error: null });
+  const main = { name: "Work MacBook Pro", main: true, serverId: "srv_r", status: "online", lastOnlineAt: null, error: null };
+  cases.push(
+    ["list_hosts", hostsResult([main, anna], Date.parse("2026-10-16T16:40:00Z")).data],
+    ["list_hosts", hostsResult([main, toMac({ registrationId: "hr_2", serverId: null, label: null, status: "error", lastOnlineAt: null, error: { code: "x", message: "refused" } })]).data],
+    ["overview", fromMac({ text: "x", data: { summary: "1 running", hours: 12, waiting: [], running: [], new: [], projects: [] } }, "Anna’s MacBook Pro").data],
+    ["send_message", fromMac({ text: "x", data: { chat_id: sampleChat.id, short_id: "a22524f", project: "proxy", outcome: "not_waiting", delivered: true } }, "Anna’s MacBook Pro").data],
+    ["start_chat", fromMac({ text: "x", data: { chat_id: sampleChat.id, short_id: "a22524f", project: "proxy", workspace_id: "w", new_workspace: true, outcome: "not_waiting", delivered: true } }, "Anna’s MacBook Pro").data],
+    ["plugin_read", fromMac({ text: "x", data: { plugin: "caffeine", operation: "status", result: { battery: 81 } } }, "Anna’s MacBook Pro").data],
+    ["read_chat", { needs_clarification: { kind: "host", query: "ноутбук Анны", candidates: ["Work MacBook Pro", "Anna’s MacBook Pro"] } }],
   );
   for (const [tool, data] of cases) {
     assert.deepEqual(validate(schemaOf(tool), data), [], tool);
