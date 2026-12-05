@@ -6,6 +6,39 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.4.0] - 2026-12-05
+
+God Mode reaches your other Macs. Connect one on God Mode's screen with one button, then say which Mac:
+"on Anna's laptop, start a chat in X" or "on the main Mac", by voice or in a chat, for chats, agents
+and plugins alike.
+
+### Added
+
+- **`list_hosts`.** The Macs God Mode reaches: the main one, where God Mode runs, and the Macs
+  connected to its Paseo, each with its name, `main`, and whether it is online or asleep, with when it
+  was last online. A Mac connected later shows up here, not in a tool description a client may have
+  kept from before.
+- **`host` on every tool** but `list_hosts` and `get_logs`: a Mac's name from `list_hosts`, or the
+  user's words for it. The call does the same thing on that Mac, over Paseo's route to it, and the
+  answer starts with `On <name>:` and carries `host`. `plugin_read` and `plugin_action` take it too, so
+  another Mac's plugins answer. A name picks a Mac only when it is the whole name or every word of it
+  is in that Mac's name alone; otherwise nothing is done and the assistant asks which Mac. A Mac that
+  is asleep answers by its name, and a write adds "Nothing was sent."; nothing ever moves to another
+  Mac.
+- **Other Macs on God Mode's screen.** The Macs the Paseo app knows, each shown connected to God Mode
+  with its state, or with **Connect**: one press takes the connection the app keeps for that Mac and
+  gives it to this Mac's Paseo, which keeps it from then on. Desktop and web apps only; the app's
+  storage is not an API, so a Paseo update may change it. **Edit → Disconnect** takes a Mac out of
+  God Mode's reach again; the app keeps its own connection to it.
+- **A chat id from another Mac.** A whole chat id the main Mac does not know is looked for on the other
+  Macs that are online, so a chat read there is still reached by its id when `host` is left out.
+- **Confirmations bound to their Mac.** A confirmation given for another Mac runs only on it.
+
+### Changed
+
+- `@getpaseo/client`, `@getpaseo/protocol` and `@getpaseo/plugin` 0.19.1 (from 0.11). Other Macs need
+  Paseo's connected hosts on both Macs, as in 0.19; an app without them shows no Other Macs section.
+
 ## [1.3.1] - 2026-12-03
 
 ### Fixed
