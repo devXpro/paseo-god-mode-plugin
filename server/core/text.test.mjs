@@ -193,6 +193,15 @@ test("a chat line names the chat, its project, state and age, then its id", () =
   assert.equal(chatLine({ ...chat, status: "idle" }, now), "Fleet map (proxy): finished, 10 min ago [id a22524f0-1]");
 });
 
+test("a chat line says the model the chat runs on and its thinking level, when Paseo reports them", () => {
+  const now = Date.parse("2026-10-16T12:00:00Z");
+  const chat = { id: "a22524f0-1", title: "Fleet map", project: "proxy", status: "running", attention: null, permissions: [], updatedAt: "2026-10-16T11:50:00Z" };
+  assert.equal(chatLine({ ...chat, model: "claude-opus-5-5", thinking: "max" }, now), "Fleet map (proxy): running, 10 min ago, claude-opus-5-5 max [id a22524f0-1]");
+  assert.equal(chatLine({ ...chat, model: "claude-opus-5-5", thinking: null }, now), "Fleet map (proxy): running, 10 min ago, claude-opus-5-5 [id a22524f0-1]");
+  // A level without a model says nothing: the line never guesses the model.
+  assert.equal(chatLine({ ...chat, model: null, thinking: "max" }, now), "Fleet map (proxy): running, 10 min ago [id a22524f0-1]");
+});
+
 test("a chat goes by its sidebar row's title when it is alone in the row, else by its own title", () => {
   const chat = { id: "a22524f0-1", title: "В проекте VoxBridge уже есть провайдер ChatGPT, который рабо", project: "voxbridge", workspace: "Add Claude browser voice provider", cwd: "/Users/x/voxbridge" };
   assert.equal(chatName({ ...chat, alone: true }), "Add Claude browser voice provider");

@@ -189,7 +189,10 @@ test("what Paseo did not report stays unknown for a finished subagent: never the
   );
   assert.match(text, /model not reported, Max effort/);
   assert.match(text, /model and effort not reported/);
-  assert.doesNotMatch(text, /claude-opus-5-5/);
+  // The chat's own model heads the answer; the subagents' lines never borrow it.
+  const [head, ...subagentLines] = text.split("\n");
+  assert.match(head, /\[id [^\]]+\] on claude-opus-5-5, max effort, is not working now/);
+  assert.doesNotMatch(subagentLines.join("\n"), /claude-opus-5-5/);
 });
 
 test("a finished subagent whose timeline cannot be read keeps its model and effort, and its result can still be asked for", async () => {

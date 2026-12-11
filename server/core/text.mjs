@@ -393,10 +393,18 @@ export const chatName = (chat) => truncate(rowTitleOf(chat) ?? chat.title, 70);
 // A chat named in a sentence, with its id for the next call: "Fleet map [id 9f1c…]".
 export const namedChat = (chat) => `${chatName(chat)} [id ${chat.id}]`;
 
-// A chat in one line: the name to say, its project, state and age, then its id for the next call.
+// The model a chat runs on and its thinking level, as Paseo reports them: "claude-opus-5-5 max",
+// the model alone when the level is unknown, null without a model.
+export function chatRuntime(chat) {
+  if (!chat.model) return null;
+  return chat.thinking ? `${chat.model} ${chat.thinking}` : chat.model;
+}
+
+// A chat in one line: the name to say, its project, state, age and model, then its id for the next call.
 export function chatLine(chat, now = Date.now()) {
   const archived = chat.archived ? ", archived" : "";
-  return `${chatName(chat)} (${chat.project}): ${chatState(chat)}${archived}, ${ago(chat.updatedAt, now)} [id ${chat.id}]`;
+  const runtime = chatRuntime(chat);
+  return `${chatName(chat)} (${chat.project}): ${chatState(chat)}${archived}, ${ago(chat.updatedAt, now)}${runtime ? `, ${runtime}` : ""} [id ${chat.id}]`;
 }
 
 // The structured form of one tool call. With where it starts in the timeline (`seq`) it also says
@@ -1010,7 +1018,8 @@ function unlistedLine({ offset, next_offset: next, subagents, subagents_running:
 
 export function activityText(activity) {
   const { chat } = activity;
-  const named = `${chat.name} (${chat.project}) [id ${chat.id}]`;
+  const on = chat.model ? ` on ${chat.model}${chat.thinking ? `, ${chat.thinking} effort,` : ""}` : "";
+  const named = `${chat.name} (${chat.project}) [id ${chat.id}]${on}`;
   const head = activity.working
     ? `${named} is working${activity.turn_elapsed ? `, ${activity.turn_elapsed} into the turn` : ""}${activity.current_step ? `: ${activity.current_step}` : ""}.`
     : `${named} is not working now: ${chat.state}, ${chat.updated_ago}.`;
