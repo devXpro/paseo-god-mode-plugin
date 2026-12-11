@@ -6,6 +6,18 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.4.1] - 2026-12-11
+
+### Changed
+
+- **A chat's model is in the text.** Every chat line (`list_chats`, `overview`, the header of
+  `read_chat`, `read_message`, `list_slash_commands` and the other one-chat answers) ends with the
+  model the chat runs on and its thinking level, as Paseo reports them: `…, 10 min ago,
+  claude-opus-5-5 max [id …]`. `read_activity` names them after the chat: `… [id …] on
+  claude-opus-5-5, max effort, is working`. Until now they were only in `structuredContent`, which
+  Claude's model does not see. A model Paseo does not report is left out, never guessed; a
+  subagent's line still never borrows the chat's model.
+
 ## [1.4.0] - 2026-12-05
 
 God Mode reaches your other Macs. Connect one on God Mode's screen with one button, then say which Mac:
