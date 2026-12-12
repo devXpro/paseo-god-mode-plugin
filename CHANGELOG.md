@@ -6,6 +6,21 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.5.0] - 2026-12-12
+
+### Added
+
+- **A plugin's chat argument takes the chat's name.** A plugin lists the arguments that name a Paseo
+  chat in `chatArgs` (contract key, still `paseo.capabilities/1`), and `plugin_read` and
+  `plugin_action` turn what the user said there, a chat's title or the start of its id, into its full
+  id before the call, the way the chat tools do. "Which account is the Fleet map chat on" is now one
+  call to Claude Accounts. A name that fits several chats or none is a question with the candidates;
+  an action never picks between equals, and its confirmation is signed for the chat the name meant,
+  so a name that means another chat by the yes runs nothing. A full id is checked, and one this Mac
+  does not know is looked for on the other Macs. A chat found by its name is said in the answer
+  (`Chat: <name> [id …].`, `chats`) and in the confirmation. Plugins without `chatArgs` get their arguments exactly as before; a bad
+  `chatArgs` costs only the key and is reported in the catalog.
+
 ## [1.4.1] - 2026-12-11
 
 ### Changed

@@ -11,7 +11,7 @@ Read-only (`readOnlyHint: true`).
 | --- | --- |
 | `plugin` | The plugin: its id, its title, an alias, or the words the user said. Empty: the catalog of every installed plugin. |
 | `operation` | A read of that plugin, by id or by its words. Empty: the plugin's main (`default`) read. |
-| `args` | The read's arguments, an object. |
+| `args` | The read's arguments, an object. An argument the plugin lists in `chatArgs` takes a chat's name or the start of its id; God Mode passes the chat's full id ([chatArgs](plugin-capabilities.md#chatargs-a-chat-by-its-name)). |
 | `offset` | Only to read on past a cut answer: the `next_offset` it gave, with the same `plugin`, `operation` and `args`. |
 
 The text the assistant reads gives the read's whole `description` and the answer in a compact form:
@@ -34,7 +34,8 @@ What it answers (`structuredContent`, every field optional):
 | `untrusted` | The read is marked untrusted. |
 | `reads` | The plugin's other reads (`id`, `title`, `description`, `args`, `main`), so a deeper read of the same plugin, such as one item's full detail, needs no catalog first. Left out when it has none. |
 | `actions` | The plugin's actions with their arguments, so `plugin_action` needs no lookup first. |
-| `needs_clarification` | The plugin or the operation was not clear; `candidates` to ask the user about. |
+| `needs_clarification` | The plugin, the operation or a chat named in `args` was not clear (`kind` `plugin`, `operation` or `chat`); `candidates` to ask the user about. |
+| `chats` | The chats the names in `args` were taken for (`id`, `name`, `project`, `note`), when a chat argument was given by name or by the start of its id. |
 
 ## plugin_action
 
@@ -46,7 +47,7 @@ needs a signed-in user."
 | --- | --- |
 | `plugin` | Required. As for `plugin_read`. |
 | `operation` | Required. An action of that plugin, by id or by its words. |
-| `args` | The action's arguments; the `fixed` ones may be left out. |
+| `args` | The action's arguments; the `fixed` ones may be left out. Chat arguments take a name, as for `plugin_read`. |
 | `confirmation` | The token from `needs_confirmation`, only after the user said yes. |
 
 | Field | Meaning |
@@ -60,6 +61,7 @@ needs a signed-in user."
 | `untrusted` | The action is marked untrusted. |
 | `result` | The plugin's answer, trimmed to its `output.fields`. |
 | `needs_clarification` | As for `plugin_read`. |
+| `chats` | As for `plugin_read`; `confirm_text` names such a chat by its name, and the token is for its id. |
 
 ## Discovery
 

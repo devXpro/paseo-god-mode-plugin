@@ -169,7 +169,7 @@ async function withDaemon(target, fn) {
       return picked.mac.main ? await fn(client, here) : await onMac(client, picked.mac, target, fn);
     }
     const result = await fn(client, here);
-    return unknownChat(result) ? ((await chatElsewhere(client, target, fn)) ?? result) : result;
+    return unknownChat(result) ? ((await chatElsewhere(client, target, fn, result.data.needs_clarification.query)) ?? result) : result;
   } finally {
     await client.close().catch(() => {});
   }
@@ -238,10 +238,26 @@ async function onMac(local, mac, target, fn) {
 }
 
 const unknownChat = (result) => result?.data?.needs_clarification?.reason === "unknown_id";
+// A plugin call can find the other Mac without that plugin before it looks for the chat.
+const noPlugin = (result) => result?.data?.needs_clarification?.kind === "plugin";
+const NOT_HERE = { text: "", data: { needs_clarification: { reason: "unknown_id" } } };
+
+// fn as tried on another Mac while looking for chat `id`. A Mac without the plugin answers only when
+// the chat is there: that it lacks the plugin is then the truth about this chat. Otherwise it is one
+// more Mac that does not know the chat.
+export function chatHunt(fn, id = "") {
+  return async (remote, place) => {
+    const result = await fn(remote, place);
+    if (!noPlugin(result)) return result;
+    const here = UUID.test(id) ? await remote.fetchAgent(id.toLowerCase()).catch(() => null) : null;
+    return here ? result : NOT_HERE;
+  };
+}
 
 // A chat id this Mac does not know, tried on each online Mac in turn: the first that knows it runs
 // the call. Null when none does. A Mac that cannot be reached is skipped; nothing ran there.
-async function chatElsewhere(client, target, fn) {
+async function chatElsewhere(client, target, fn, id = "") {
+  const hunt = chatHunt(fn, id);
   let macs;
   try {
     macs = await fetchMacs(client);
@@ -250,7 +266,7 @@ async function chatElsewhere(client, target, fn) {
   }
   for (const mac of macs.filter((m) => !m.main && m.status === "online")) {
     try {
-      const result = await onMac(client, mac, target, fn);
+      const result = await onMac(client, mac, target, hunt);
       if (!unknownChat(result)) return result;
     } catch (error) {
       if (!(error instanceof HostOffline)) throw error;
@@ -2058,6 +2074,47 @@ function operationQuestion(entry, query, candidates, kind) {
   return clarification("operation", query, text, candidates.map((op) => ({ id: op.id, title: op.title })));
 }
 
+// The arguments an operation marks as chats (chatArgs), turned from what the user said into the
+// chat's full id, the only form a plugin takes: a name or the start of an id is settled the way
+// every chat tool settles it (an action never picks between equals), and a question comes back
+// when it cannot be. A full id is only looked up, so an id this Mac does not know is asked about as
+// unknown and withDaemon looks for it on the other Macs. Anything that is not text is left for
+// prepareArgs to refuse. `named`: the chats found by name, for the answer to say which one it is.
+async function resolveChatArgs(client, op, args, { read }) {
+  if (!op.chatArgs?.length || args === null || typeof args !== "object" || Array.isArray(args)) return { args, named: [] };
+  const given = { ...args };
+  const named = [];
+  let active = null;
+  for (const key of op.chatArgs) {
+    const value = given[key];
+    if (typeof value !== "string" || !value.trim()) continue;
+    const said = value.trim();
+    if (UUID.test(said)) {
+      const fetched = await client.fetchAgent(said.toLowerCase());
+      if (!fetched) return { ask: chatQuestion(said, "unknown_id", [], { read }) };
+      given[key] = fetched.agent.id;
+      continue;
+    }
+    active ??= await fetchChats(client);
+    const picked = await pickChat(client, said, active, { read });
+    if (picked.ask) return { ask: picked.ask };
+    given[key] = picked.chat.id;
+    named.push({ key, chat: picked.chat, note: picked.note });
+  }
+  return { args: given, named };
+}
+
+// An answer that says which chat a name was taken for, and any doubt about it.
+function withChats(result, named) {
+  if (!named.length || !result?.text) return result;
+  const lines = named.flatMap(({ chat, note }) => [`Chat: ${namedChat(chat)}.`, note]).filter(Boolean);
+  return {
+    ...result,
+    text: `${lines.join("\n")}\n${result.text}`,
+    data: { ...result.data, chats: named.map(({ chat, note }) => ({ id: chat.id, name: chatName(chat), project: chat.project, ...(note ? { note } : {}) })) },
+  };
+}
+
 export async function pluginRead(target, args = {}) {
   return withDaemon(target, (client) => pluginReadOn(client, args));
 }
@@ -2083,6 +2140,14 @@ export async function pluginReadOn(client, { plugin, operation, args, offset = 0
   if (!found.match && !operation) return { text: catalogText([entry]), data: { plugins: [pluginData(entry)] } };
   if (!found.match) return operationQuestion(entry, operation, found.candidates, "read");
   const op = found.match;
+  const chats = await resolveChatArgs(client, op, args, { read: true });
+  if (chats.ask) return chats.ask;
+  return withChats(await readOperation(client, entry, op, chats.args, offset), chats.named);
+}
+
+// One read of a plugin with its arguments settled: its answer, trimmed and paged.
+async function readOperation(client, entry, op, args, offset) {
+  const caps = entry.capabilities;
   const prepared = prepareArgs(op, args);
   if (prepared.invalid) return { invalid: prepared.invalid };
   const output = await client.invokePluginRpc(entry.id, op.method, prepared.args);
@@ -2162,6 +2227,16 @@ export async function pluginActionOn(client, { plugin, operation, args, confirma
   if (found.wrongKind) return { invalid: `${found.wrongKind.id} is a read of ${caps.title}: use plugin_read.` };
   if (!found.match) return operationQuestion(entry, operation, found.candidates, "action");
   const op = found.match;
+  // Settled before anything is signed: a confirmation is for the chat the name meant then, and a
+  // name that means another chat by the yes no longer matches it.
+  const chats = await resolveChatArgs(client, op, args, { read: false });
+  if (chats.ask) return chats.ask;
+  return withChats(await runAction(client, entry, op, chats.args, { confirmation, secret, now, named: chats.named }), chats.named);
+}
+
+// One action of a plugin with its arguments settled: asked first when it must be, then run.
+async function runAction(client, entry, op, args, { confirmation, secret, now, named = [] }) {
+  const caps = entry.capabilities;
   const prepared = prepareArgs(op, args);
   if (prepared.invalid) return { invalid: prepared.invalid };
   const base = { plugin: entry.id, title: caps.title, operation: op.id };
@@ -2181,7 +2256,9 @@ export async function pluginActionOn(client, { plugin, operation, args, confirma
     const verdict = confirmation ? await checkConfirmation(secret, confirmation, subject, now, facts) : "none";
     if (verdict !== "ok") {
       const { token, expiresAt } = await issueConfirmation(secret, subject, now, facts);
-      const say = confirmationText(caps, op, prepared.args, facts);
+      // The user hears the chat's name where they named it; the token is still for its id.
+      const shown = { ...prepared.args, ...Object.fromEntries(named.map(({ key, chat }) => [key, chatName(chat)])) };
+      const say = confirmationText(caps, op, shown, facts);
       const why = {
         none: "",
         expired: "That confirmation expired. ",

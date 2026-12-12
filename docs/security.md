@@ -112,7 +112,9 @@ What is guaranteed:
 - **Exactly this call.** The confirmation token is an HMAC-SHA256, keyed with God Mode's own secret
   (`~/.paseo/god-mode/secret`, created on first start), over the plugin, operation, method and the
   canonical arguments with the fixed ones merged in. A token runs only that call; it cannot be forged
-  or moved to other arguments, and it expires after two minutes.
+  or moved to other arguments, and it expires after two minutes. A chat the user named (a plugin's
+  `chatArgs`) is signed as the chat's full id, so a name that means another chat by the time of the
+  yes does not match and nothing runs.
 - **Facts from the plugin, rechecked.** With a `target`, `confirm_text` shows facts God Mode read from
   the plugin for exactly those arguments, and the token signs them. Right before running, the target is
   read again; if the facts differ, nothing runs and the user is asked again. An unreadable target

@@ -49,6 +49,24 @@ function parseTarget(raw) {
   return { target: { read: raw.read.trim(), args: Object.fromEntries(args.map(([to, from]) => [to, from.trim()])), show } };
 }
 
+// Which arguments name a chat (`chatArgs`): God Mode resolves what the user said there (a chat's
+// name, the start of its id) into the chat's full id before the call. Only offered string
+// arguments qualify; anything else is left out and reported, and the operation stays.
+function parseChatArgs(raw, input, fixed) {
+  if (raw === undefined) return { chatArgs: [], problem: null };
+  if (!Array.isArray(raw)) return { chatArgs: [], problem: "chatArgs must be a list of argument names" };
+  const properties = isObject(input.properties) ? input.properties : {};
+  const fits = (name) => {
+    if (typeof name !== "string" || !properties[name] || name in fixed) return false;
+    const types = [].concat(properties[name].type ?? []);
+    return types.length === 0 || types.includes("string");
+  };
+  const chatArgs = [...new Set(raw.filter(fits))];
+  const bad = raw.filter((name) => !fits(name));
+  const said = bad.slice(0, 5).map((name) => truncate(JSON.stringify(name) ?? String(name), 64)).join(", ");
+  return { chatArgs, problem: bad.length ? `chatArgs names ${said}${bad.length > 5 ? ", …" : ""}, not an offered string argument` : null };
+}
+
 // One operation, or the reason it cannot be offered. Actions without a known risk count as
 // destructive, and only a low-risk action may skip the confirmation.
 function parseOperation(raw) {
@@ -76,13 +94,15 @@ function parseOperation(raw) {
   const { outcome, skip: badOutcome } = parseOutcome(raw.outcome);
   if (badOutcome) return { skip: badOutcome };
   const untrusted = raw.untrusted === true;
-  const op = { id, kind: raw.kind, method, title, description: text(raw.description, 600), input, fixed, fields, chronological, outcome, untrusted };
-  if (raw.kind === "read") return { op: { ...op, default: raw.default === true } };
+  const { chatArgs, problem: chatArgsProblem } = parseChatArgs(raw.chatArgs, input, fixed);
+  const warn = chatArgsProblem ? { id: `${id}.chatArgs`, reason: chatArgsProblem } : null;
+  const op = { id, kind: raw.kind, method, title, description: text(raw.description, 600), input, fixed, fields, chronological, outcome, untrusted, chatArgs };
+  if (raw.kind === "read") return { op: { ...op, default: raw.default === true }, warn };
   const { target, skip: badTarget } = parseTarget(raw.target);
   if (badTarget) return { skip: badTarget };
   const risk = RISKS.includes(raw.risk) ? raw.risk : "destructive";
   const confirm = risk === "low" && raw.confirm !== "always" ? "none" : "always";
-  return { op: { ...op, risk, confirm, confirmText: text(raw.confirmText, 600), target } };
+  return { op: { ...op, risk, confirm, confirmText: text(raw.confirmText, 600), target }, warn };
 }
 
 // Why an action's target cannot work, or null: the read must be a read of this plugin, every read
@@ -112,8 +132,10 @@ export function parseCapabilities(raw) {
   const skipped = [];
   let hasDefault = false;
   for (const entry of raw.operations) {
-    const { op, skip } = parseOperation(entry);
+    const { op, skip, warn } = parseOperation(entry);
     const id = typeof entry?.id === "string" ? entry.id.slice(0, 64) : "?";
+    // A bad chatArgs costs only the key: the operation is offered without it.
+    if (warn) skipped.push(warn);
     if (skip) skipped.push({ id, reason: skip });
     else if (operations.length >= MAX_OPERATIONS) skipped.push({ id, reason: `over the limit of ${MAX_OPERATIONS} operations` });
     else if (operations.some((o) => o.id === op.id)) skipped.push({ id, reason: "duplicate id" });
@@ -235,7 +257,8 @@ export function signature(op) {
   const required = Array.isArray(op.input.required) ? op.input.required : [];
   const parts = Object.entries(properties).map(([name, schema]) => {
     const about = typeof schema?.description === "string" && schema.description ? ` – ${truncate(schema.description, 80)}` : "";
-    return `${name}: ${describeSchema(schema)}${required.includes(name) ? " (required)" : ""}${about}`;
+    const kind = op.chatArgs?.includes(name) ? "a chat: its name or id" : describeSchema(schema);
+    return `${name}: ${kind}${required.includes(name) ? " (required)" : ""}${about}`;
   });
   return parts.length ? parts.join("; ") : "no arguments";
 }

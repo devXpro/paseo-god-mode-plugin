@@ -437,6 +437,13 @@ const SKIPPED_IMAGE = {
   },
 };
 
+// The chats a name in a plugin's arguments was taken for.
+const PLUGIN_CHATS = {
+  type: "array",
+  items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, project: { type: "string" }, note: { type: "string" } } },
+  description: "The chats the names in args were taken for; note when a name fit several. Say which chat it is.",
+};
+
 const object = (properties) => ({ type: "object", properties: { ...properties, needs_clarification: CLARIFY_OUT, host: ON_MAC } });
 
 // What rename_chat and rename_workspace answer: the names Paseo showed before and shows after.
@@ -1142,7 +1149,7 @@ export const TOOLS = [
       properties: {
         plugin: { type: "string", description: "The plugin: its id from earlier results, or the name the user said. Leave empty to list the plugins." },
         operation: { type: "string", description: "A read of that plugin, by id; leave empty for its main status." },
-        args: { type: "object", description: "The read's arguments, when it takes any." },
+        args: { type: "object", description: "The read's arguments, when it takes any. An argument listed as a chat takes the chat's name as the user said it, or its id." },
         offset: { type: "integer", minimum: 0, description: "Only to read on past a cut answer: the next_offset it gave, with the same plugin, operation and args." },
       },
     },
@@ -1159,6 +1166,7 @@ export const TOOLS = [
       offset: { type: "integer", description: "Where in the answer's text this part starts." },
       next_offset: { type: ["integer", "null"], description: "The offset that reads on; null: the text reaches the end of the answer." },
       reads: { type: "array", items: PLUGIN_READ_OUT, description: "With plugin: its other reads, to pass as operation. Left out when it has none." },
+      chats: PLUGIN_CHATS,
       actions: { type: "array", items: PLUGIN_ACTION_OUT },
     }),
     annotations: readOnly,
@@ -1172,7 +1180,7 @@ export const TOOLS = [
       properties: {
         plugin: { type: "string", description: "The plugin: its id from plugin_read, or the name the user said." },
         operation: { type: "string", description: "The action's id from plugin_read." },
-        args: { type: "object", description: "The action's arguments as plugin_read lists them; the ones the action fixes itself are left out." },
+        args: { type: "object", description: "The action's arguments as plugin_read lists them; the ones the action fixes itself are left out. An argument listed as a chat takes the chat's name or its id." },
         confirmation: { type: "string", description: "From needs_confirmation, and only after the user said yes to its confirm_text." },
       },
       required: ["plugin", "operation"],
@@ -1190,6 +1198,7 @@ export const TOOLS = [
       expires_at: time,
       target: { type: "object", description: "The facts about the action's target, read from the plugin just now; confirm_text includes them." },
       target_changed: { type: "boolean", description: "true: the target changed since the user confirmed; ask again." },
+      chats: PLUGIN_CHATS,
       untrusted: PLUGIN_UNTRUSTED,
       result: PLUGIN_RESULT,
     }),
