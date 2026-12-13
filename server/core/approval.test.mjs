@@ -149,7 +149,8 @@ test("nothing is sent for answers that leave a question out or name what is not 
   assert.equal(result.data.delivered, false);
   assert.deepEqual(result.data.problems, ["question 2 (Daemon) has no answer yet: ask the user; its options: 1) Leave it (Recommended), 2) Install from the tag."]);
   assert.equal(result.data.questions.length, 2);
-  assert.match(result.text, /^Nothing was sent to Release 0\.4 of the bridge \[id [0-9a-f-]+\]:\n- question 2 \(Daemon\) has no answer yet/);
+  assert.equal(result.data.untrusted, true, "the questions come back in the agent's words");
+  assert.match(body(result.text), /^Nothing was sent to Release 0\.4 of the bridge \[id [0-9a-f-]+\]:\n- question 2 \(Daemon\) has no answer yet/);
   assert.deepEqual(daemon.log.answered, []);
 });
 

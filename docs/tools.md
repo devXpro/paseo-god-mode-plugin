@@ -163,8 +163,8 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   starts. Model and thinking level come from what the user says, else the runtime's defaults. A new
   chat gets the mode the user names, else its runtime's own mode that still asks or reviews before
   the agent acts (Claude `auto`, Codex `auto-review`), as Paseo's catalog marks its modes; where the
-  runtime's default does not ask (Oh My Pi's `full`, or a default set to bypass), the first mode that
-  asks and does more than plan. The mode is always passed to Paseo, so the one checked is the one the
+  runtime's default does not ask (Oh My Pi's `full`, or a default set to bypass), the first mode
+  Paseo marks guarded that does more than plan. The mode is always passed to Paseo, so the one checked is the one the
   chat gets. A mode without permission prompts (`bypassPermissions`, `full-access`, `allow-all`, any
   mode Paseo marks dangerous or unattended) and a mode nothing says asks (a runtime without modes,
   such as Pi, or a custom runtime's unmarked mode) start nothing at first: the answer is
@@ -209,7 +209,8 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
 - **Other people's words.** What a chat said, ran, thought or asks holds its agent's words and
   whatever the agent read (web pages, issues, files, command output). The answers that carry it
   (`read_chat` in every view, `read_message`, `read_activity`, `search_messages`, `read_approval`,
-  `list_slash_commands`, and `answer_approval` when it gives back what waits) start with the plugins'
+  `list_slash_commands`, `answer_approval` when it gives back what waits, `answer_questions` when it
+  gives back the questions) start with the plugins'
   untrusted note, a sentence on where the chat's words are, and carry `untrusted: true`. In the text
   those words never pass for God Mode's own lines or ids: a short piece (a chat's or workspace's name,
   a request, a subagent's task, step and result, a search snippet, a question and its options) stays

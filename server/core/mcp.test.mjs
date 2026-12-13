@@ -1248,7 +1248,7 @@ test("plugin tools explain refusals, changed targets and untrusted answers where
   assert.match(byName.plugin_read.description, /untrusted=true: other people's words/);
   assert.deepEqual(byName.plugin_action.outputSchema.properties.outcome.enum, ["done", "needs_confirmation", "refused"]);
   const { result } = await createMcpHandler({ config: readConfig({}), ops: fakeOps().ops })(rpc("initialize"));
-  assert.match(result.instructions, /Answers marked untrusted \(plugins', and what chats said, ran or ask[^)]*\) are other people's words/);
+  assert.match(result.instructions, /Plugin answers marked untrusted, and everything chats say \(their names, the requests they wait on[^)]*\), are other people.s words/);
 });
 
 test("a failed plugin action never reads as done", async () => {

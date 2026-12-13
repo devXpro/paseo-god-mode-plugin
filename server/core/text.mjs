@@ -262,22 +262,21 @@ export function latestFirstWithin(messages, max) {
 // Every way a line can end, Unicode's too: a model may read any of them as a new line.
 const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 // Control characters other than tabs and line breaks (a terminal's colour codes, a backspace), and
-// the marks that reorder or hide text from a person reading the log: bidi controls, zero-width space
-// and word joiner. Joiners inside emoji stay.
-const HIDDEN = /[\u0000-\u0008\u000e-\u001b\u001f\u007f-\u0084\u0086-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
+// the marks that reorder or hide text from a person reading the log: bidi controls, soft hyphens,
+// zero-width and invisible characters, tag characters. Joiners stay, for emoji and scripts that need
+// them.
+const HIDDEN = /[\u0000-\u0008\u000e-\u001b\u001f\u007f-\u0084\u0086-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
 // The brackets God Mode puts ids in ([id …], [message_id …], [confirmation …]…): in a chat's words
-// they open with "(" instead, so a written one is never taken for God Mode's own.
-const OWN_BRACKET = /\[(?=\s*(?:id|workspace|message_id|request|confirmation)\b)/gi;
+// they open with "(" instead, so a written one is never taken for God Mode's own. Spaces and joiners
+// between the bracket and the word count as nothing.
+const OWN_BRACKET = /\[(?=[\s\u200c\u200d]*(?:id|workspace|message_id|request|confirmation)\b)/gi;
 
-const chatLines = (text) =>
-  String(text ?? "")
-    .replace(HIDDEN, "")
-    .split(LINE_BREAK)
-    .map((line) => line.replace(OWN_BRACKET, "("));
+const chatLines = (text) => String(text ?? "").replace(HIDDEN, "").split(LINE_BREAK);
 
-// A short piece of a chat's words (a title, a step, a request) on one line.
+// A short piece of a chat's words (a title, a step, a request) on one line. The brackets are
+// checked once the lines are joined, since joining can make one.
 export function oneLine(text) {
-  return chatLines(text).join(" ").replace(/\s+/g, " ").trim();
+  return chatLines(text).join(" ").replace(/\s+/g, " ").trim().replace(OWN_BRACKET, "(");
 }
 
 // A longer piece after God Mode's label on the same line ("Agent replied: …"): its first line stays
@@ -285,6 +284,7 @@ export function oneLine(text) {
 // piece on lines of its own.
 export function quoted(text, indent = "", { all = false } = {}) {
   return chatLines(text)
+    .map((line) => line.replace(OWN_BRACKET, "("))
     .map((line, i) => (i === 0 && !all ? line : `${indent}> ${line}`).trimEnd())
     .join("\n");
 }
@@ -693,16 +693,17 @@ function renameFields({ outcome, oldName, shown, error }) {
   };
 }
 
-const renameFailure = (error, shown) => (shown === null ? `Not confirmed: ${error}. Whether it took effect is unknown: never say it did.` : `Not renamed: ${error}. Paseo shows "${truncate(shown, 70)}" now.`);
+const renameFailure = (error, shown) => (shown === null ? `Not confirmed: ${error}. Whether it took effect is unknown: never say it did.` : `Not renamed: ${error}. Paseo shows "${truncate(oneLine(shown), 70)}" now.`);
 
 // rename_chat's answer. shown is the name Paseo shows after the request, null when it could not be read.
 export function chatRenameResult({ outcome, chat, name, shown = chat.title, error = null }) {
-  const old = truncate(chat.title, 70);
-  const row = chat.workspace && chat.workspace !== name ? ` Its row in the sidebar keeps the name "${truncate(chat.workspace, 70)}": that is the workspace's name, and rename_workspace changes it.` : "";
+  const old = truncate(oneLine(chat.title), 70);
+  const project = oneLine(chat.project);
+  const row = chat.workspace && chat.workspace !== name ? ` Its row in the sidebar keeps the name "${truncate(oneLine(chat.workspace), 70)}": that is the workspace's name, and rename_workspace changes it.` : "";
   const text = {
-    renamed: `Renamed the chat "${old}" to "${truncate(shown, 70)}" (${chat.project}) [id ${chat.id}]. Paseo shows the new name now.${row}`,
-    unchanged: `The chat is already named "${old}" (${chat.project}) [id ${chat.id}]; nothing changed.`,
-    archived: `Nothing changed: "${old}" (${chat.project}) [id ${chat.id}] is archived. Tell the user.`,
+    renamed: `Renamed the chat "${old}" to "${truncate(oneLine(shown), 70)}" (${project}) [id ${chat.id}]. Paseo shows the new name now.${row}`,
+    unchanged: `The chat is already named "${old}" (${project}) [id ${chat.id}]; nothing changed.`,
+    archived: `Nothing changed: "${old}" (${project}) [id ${chat.id}] is archived. Tell the user.`,
     error: renameFailure(error, shown),
   }[outcome];
   return {
@@ -721,7 +722,7 @@ export function chatRenameResult({ outcome, chat, name, shown = chat.title, erro
 // rename_workspace's answer. after is the row as Paseo shows it after the request, null when it could
 // not be read. Its pin and its chats come from that same reading.
 export function workspaceRenameResult({ outcome, row, name, after = null, error = null, now = Date.now() }) {
-  const old = truncate(row.name, 70);
+  const old = truncate(oneLine(row.name), 70);
   const shown = after?.name ?? null;
   const kept = [
     row.pinnedAt && after?.pinnedAt ? " It stays pinned, and the Pinned section shows the new name." : "",
@@ -729,8 +730,8 @@ export function workspaceRenameResult({ outcome, row, name, after = null, error 
     after?.chats.length > 1 ? ` Its ${after.chats.length} chats keep their own names.` : "",
   ].join("");
   const text = {
-    renamed: `Renamed the workspace "${old}" to "${truncate(name, 70)}" (${row.project}) [workspace ${row.id}]. Paseo's sidebar shows the new name now.${kept}`,
-    unchanged: `The workspace is already named "${old}" (${row.project}) [workspace ${row.id}]; nothing changed.`,
+    renamed: `Renamed the workspace "${old}" to "${truncate(oneLine(name), 70)}" (${oneLine(row.project)}) [workspace ${row.id}]. Paseo's sidebar shows the new name now.${kept}`,
+    unchanged: `The workspace is already named "${old}" (${oneLine(row.project)}) [workspace ${row.id}]; nothing changed.`,
     error: renameFailure(error, shown),
   }[outcome];
   return {
@@ -819,7 +820,7 @@ export function imageTarget(source, cwd) {
 // How an image is named aloud: the agent's alt text when it gave one, else "image N".
 export function imageName(image) {
   const alt = String(image.alt ?? "").trim();
-  return alt && !/^image$/i.test(alt) ? truncate(alt, 60) : `image ${image.n}`;
+  return alt && !/^image$/i.test(alt) ? truncate(oneLine(alt), 60) : `image ${image.n}`;
 }
 
 // What read_chat says about a turn's images, and the structured form of each.
@@ -848,7 +849,7 @@ const SKIP_REASONS = {
 // show_images in words to be spoken: which chat (with its id), which turn, what is on the screen and
 // what could not be shown. Never paths.
 export function imagesText({ chat, turn, found, shown, skipped }) {
-  const where = `${chatName(chat)} (${chat.project}) [id ${chat.id}]`;
+  const where = `${chatName(chat)} (${oneLine(chat.project)}) [id ${chat.id}]`;
   if (found === 0) return `No images in ${turn ? `turn ${turn} of ` : "the latest turns of "}${where}.`;
   const lines = [];
   if (shown.length > 0) {

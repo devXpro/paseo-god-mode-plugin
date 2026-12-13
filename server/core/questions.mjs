@@ -93,8 +93,8 @@ function findOption(q, ref) {
   return named.length === 1 ? named[0] : null;
 }
 
-const nameOf = (q) => `question ${q.n} (${truncate(q.header, 40)})`;
-const choicesOf = (q) => (q.options.length ? q.options.map((o) => `${o.n}) ${truncate(o.label, 60)}`).join(", ") : "no options");
+const nameOf = (q) => `question ${q.n} (${truncate(oneLine(q.header), 40)})`;
+const choicesOf = (q) => (q.options.length ? q.options.map((o) => `${o.n}) ${truncate(oneLine(o.label), 60)}`).join(", ") : "no options");
 
 // Fills the form from the user's choices: one entry {question, options?, text?} per question, the
 // question by number or header, the options by number or label. As in Paseo's form, every question
@@ -109,7 +109,7 @@ export function fillAnswers(questions, given) {
   for (const entry of Array.isArray(given) ? given : []) {
     const q = findQuestion(questions, entry?.question);
     if (!q) {
-      problems.push(`There is no question ${JSON.stringify(entry?.question ?? null)}; the questions: ${questions.map((x) => `${x.n} (${x.header})`).join(", ")}.`);
+      problems.push(`There is no question ${JSON.stringify(entry?.question ?? null)}; the questions: ${questions.map((x) => `${x.n} (${oneLine(x.header)})`).join(", ")}.`);
       continue;
     }
     if (picked.has(q.n) || broken.has(q.n)) {
@@ -255,7 +255,7 @@ export const answerResponse = (permission, filled) => ({ behavior: "allow", upda
 // answer_questions' answer once the answers arrived: what was sent, and what the agent did next
 // (outcome, as awaitReply gives it).
 export function answeredResult(chat, request, filled, outcome) {
-  const said = filled.answered.map((a) => `${a.header}: ${a.answer}`).join("; ");
+  const said = filled.answered.map((a) => `${oneLine(a.header)}: ${oneLine(a.answer)}`).join("; ");
   return {
     text: `Answered ${namedChat(chat)} (${said}); it arrived. Do not send it again.\n${outcome.text}`,
     data: { chat_id: chat.id, short_id: chat.id.slice(0, 7), project: chat.project, request, answered: filled.answered, ...outcome.data },

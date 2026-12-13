@@ -11,15 +11,16 @@ GitHub release vX.Y.Z.
 ### Security
 
 - **What chats say is marked as other people's words.** `read_chat` in every view, `read_message`,
-  `read_activity`, `search_messages`, `read_approval`, `list_slash_commands`, and `answer_approval`
-  when it gives back what waits, start with the plugins' untrusted note and carry `untrusted: true`.
+  `read_activity`, `search_messages`, `read_approval`, `list_slash_commands`, `answer_approval` when it
+  gives back what waits and `answer_questions` when it gives back the questions start with the
+  plugins' untrusted note and carry `untrusted: true`.
   Until now only plugin answers did, though a chat holds its agent's words and whatever the agent read:
   web pages, issues, command output. In the text, those words no longer pass for God Mode's own lines
   ("Turn 1 of 3…", "User asked:", "Cut: …") or its ids: a short piece stays on one line, every
   further line of a longer one starts with `> `, a bracket that opens like `[id`, `[message_id` or
   `[confirmation` opens with `(`, and `read_message` gives its page exactly, last, after an empty
-  line. Chat names and pending requests stay on one line in `overview`, `list_chats` and the other
-  lists too. `structuredContent` keeps the words as written.
+  line. Chat names and pending requests stay on one line in `overview`, `list_chats`, the other lists
+  and the write answers too. `structuredContent` keeps the words as written.
 - **The omitted-message count is counted, not read back.** `omitted_messages` and `omitted_thoughts`
   came from parsing the cut text, so an agent message that began with "(7 earlier message(s)
   omitted)" changed the count; they now come from the turn itself.

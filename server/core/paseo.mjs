@@ -717,7 +717,7 @@ function chatHeader(target) {
 
 // Said first in every answer that carries what a chat said, ran or asks: the plugins' note for other
 // people's words, and where they are in the text (the quoting in text.mjs keeps them apart).
-export const CHAT_NOTE = `${UNTRUSTED_NOTE} Here that is the chat's words: names, text after a label, lines starting with ">", and all after an empty line.`;
+export const CHAT_NOTE = `${UNTRUSTED_NOTE} Here: names, text after labels, lines starting with ">", all after an empty line.`;
 
 // An answer with a chat's words in it, marked so in its text and its data. A question about which
 // chat, or invalid arguments, is God Mode's own and passes as it is.
@@ -1130,7 +1130,7 @@ async function subagentMessage(client, agentId, id) {
     if (rows.length === 0 || !page.hasOlder) break;
     before = { epoch: page.epoch, seq: rows[0].seqStart ?? rows[0].seq };
   }
-  return { missing: `Subagent "${title}" has no message with words in it${before ? " among its latest entries" : ""}.` };
+  return { missing: `Subagent "${oneLine(title)}" has no message with words in it${before ? " among its latest entries" : ""}.` };
 }
 
 export async function readMessage(target, args = {}) {
@@ -1435,7 +1435,10 @@ function startConfirmText(choice, where, prompt, guard) {
   const model = choice.model?.label ?? "its default model";
   const how = choice.mode ? `in mode ${mode?.label ?? choice.mode}` : "with no permission mode";
   const why = guard === "unattended" ? "the agent then runs commands and edits files without asking" : "nothing says the agent asks before it acts";
-  return `Start a ${provider.label} chat (${model}${choice.thinking ? `, thinking ${choice.thinking}` : ""}) in ${where} ${how}: ${why}. The task: "${truncate(oneLine(prompt), 200)}". Start it?`;
+  // The task whole, as the user said it, unless it is long: then its start, and how long it is.
+  const task = oneLine(prompt);
+  const said = task.length <= 400 ? `The task: "${task}".` : `The task (${charCount(task)} characters) starts: "${truncate(task, 300)}".`;
+  return `Start a ${provider.label} chat (${model}${choice.thinking ? `, thinking ${choice.thinking}` : ""}) in ${where} ${how}: ${why}. ${said} Start it?`;
 }
 
 // start_chat over an open connection (tests drive it with a fake client). The runtime, model,
@@ -1638,7 +1641,8 @@ export async function answerQuestionsOn(client, { chat, request, answers } = {})
   const picked = await pickChat(client, chat);
   if (picked.ask) return picked.ask;
   const prepared = prepareAnswers(picked.chat, request, answers);
-  if (prepared.refused) return prepared.refused;
+  // The questions come back with what was wrong, in the agent's words.
+  if (prepared.refused) return prepared.refused.data.outcome === "invalid_answers" ? marked(prepared.refused) : prepared.refused;
   await client.respondToPermissionAndWait(picked.chat.id, prepared.permission.id, answerResponse(prepared.permission, prepared.filled), 10_000);
   return answeredResult(picked.chat, request, prepared.filled, NOT_WAITING);
 }

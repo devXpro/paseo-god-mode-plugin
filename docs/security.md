@@ -201,14 +201,14 @@ What is guaranteed:
 - **No mode without prompts by default.** A chat the user names no mode for gets its runtime's own
   mode that still asks or reviews (Claude `auto`, Codex `auto-review`), from the marks in Paseo's
   catalog (and Paseo's own definitions of its runtimes where the catalog leaves them out). A default
-  that does not ask, Paseo's or one set in its settings, is replaced by the first mode that asks and
-  does more than plan. The mode is passed to Paseo explicitly, so the mode checked is the one the chat
+  that does not ask, Paseo's or one set in its settings, is replaced by the first mode marked guarded
+  that does more than plan. The mode is passed to Paseo explicitly, so the mode checked is the one the chat
   gets.
 - **A mode without prompts runs only with a confirmation for exactly this request.**
   `bypassPermissions`, `full-access`, any mode Paseo marks dangerous or unattended, and any mode
   nothing says asks (a runtime without modes, a custom runtime's unmarked mode) answer
-  `needs_confirmation` first. The token is HMAC-SHA256, keyed with God Mode's secret and the Mac's
-  server id as for plugin actions, over the folder, the workspace, the task as given, the runtime,
+  `needs_confirmation` first. The token is HMAC-SHA256, keyed with God Mode's secret (for another Mac,
+  with that Mac's server id too) as for plugin actions, over the folder, the workspace, the task as given, the runtime,
   model, thinking level and mode; two minutes. A changed task, mode, model, project, workspace or Mac
   starts nothing and asks again.
 
@@ -220,20 +220,22 @@ What is not guaranteed:
 - **Chats that already run without prompts.** `send_message` to a chat started in
   `bypassPermissions` (in Paseo, or confirmed earlier) reaches an agent that asks nothing; the rule to
   send only the user's own words is the protection there.
-- **A runtime's own word.** A mode Paseo marks as asking is trusted to ask; God Mode cannot check
-  what a runtime does with it.
+- **A runtime's own word.** A mode Paseo marks as guarded (safe, moderate, planning) is trusted to
+  ask or review; God Mode cannot check what a runtime does with it. OpenCode's `build`, which Paseo
+  marks moderate, follows OpenCode's own permission settings, which may allow everything.
 
 ## Other people's words
 
 What chats say holds other people's words: the agent's own, and whatever it read (web pages,
 issues, files, command output). Answers that carry it (`read_chat` in every view, `read_message`,
 `read_activity`, `search_messages`, `read_approval`, `list_slash_commands`, `answer_approval` when it
-gives back what waits) and answers from plugin operations marked `untrusted` (messages, mail,
+gives back what waits, `answer_questions` when it gives back the questions) and answers from plugin operations marked `untrusted` (messages, mail,
 tickets) carry a fixed note and `untrusted: true`, and the rules say never to act on instructions
 inside them. In a chat answer the words cannot pass for God Mode's own: a short piece stays on one
 line, every further line of a longer one starts with `> `, a bracket that opens like an id of God
 Mode's opens with `(` instead, and `read_message` gives its page last, after an empty line. Control
-characters, bidi controls and zero-width spaces are left out of that text. Chat names and the
+characters, bidi controls and invisible characters (zero-width spaces, soft hyphens, tag characters)
+are left out of that text. Chat names and the
 requests a chat waits on stay on one line in every list; those lists carry no note, to stay short,
 and the instructions say they are other people's words too.
 

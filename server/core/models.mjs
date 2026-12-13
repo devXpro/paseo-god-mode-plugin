@@ -62,8 +62,8 @@ export function modeGuard(provider, modeId) {
 }
 
 // The mode a new chat gets when the user names none: the runtime's default where it is guarded (Claude
-// auto, Codex auto-review), else the first guarded mode that works rather than only plans (Oh My Pi's
-// write, OpenCode's build), else the runtime's default, which then asks first. Undefined: no mode.
+// auto, Codex auto-review), else the first mode marked guarded that works rather than only plans (Oh
+// My Pi's write, OpenCode's build), else the runtime's default, which then asks first. Undefined: no mode.
 export function guardedDefault(provider) {
   const own = provider.defaultMode ?? undefined;
   if (modeGuard(provider, own) === "guarded") return own;
