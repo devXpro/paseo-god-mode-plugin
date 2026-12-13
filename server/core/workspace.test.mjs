@@ -89,7 +89,7 @@ const created = (paseo) => paseo.calls.filter((c) => c[0] === "create").map((c) 
 test("a workspace id opens the chat in that workspace's own folder, and the answer says it joined", async () => {
   const paseo = daemon();
   const { text, data } = await startChatOn(paseo, { workspace: "wks_relay", prompt: "Reply OK." });
-  assert.deepEqual(created(paseo), [{ provider: "claude", cwd: "/Users/r/proxy-worktrees/fix-relay", workspaceId: "wks_relay", initialPrompt: "Reply OK.", labels: { source: "god-mode" } }]);
+  assert.deepEqual(created(paseo), [{ provider: "claude", cwd: "/Users/r/proxy-worktrees/fix-relay", workspaceId: "wks_relay", initialPrompt: "Reply OK.", modeId: "auto", labels: { source: "god-mode" } }]);
   assert.deepEqual(paseo.calls.find((c) => c[0] === "snapshot")[1], { cwd: "/Users/r/proxy-worktrees/fix-relay" }, "the catalog of that folder");
   assert.match(text, /^Started a new chat \[id [0-9a-f-]+\] in proxy, in its workspace "Fix relay" \(Claude, [^)]*\); the task arrived\. Do not start it again\./);
   assert.deepEqual([data.project, data.workspace_id, data.new_workspace, data.outcome], ["proxy", "wks_relay", false, "not_waiting"]);
@@ -153,18 +153,18 @@ test("two rows with the same name, a partial name and no match start nothing and
 test("without a workspace the chat gets one of its own, as before, and the answer names it for the next call", async () => {
   const paseo = daemon();
   const { text, data } = await startChatOn(paseo, { project: "lab", prompt: "Reply OK." });
-  assert.deepEqual(created(paseo), [{ provider: "claude", cwd: "/Users/r/lab", initialPrompt: "Reply OK.", labels: { source: "god-mode" } }], "no workspaceId in the request");
+  assert.deepEqual(created(paseo), [{ provider: "claude", cwd: "/Users/r/lab", initialPrompt: "Reply OK.", modeId: "auto", labels: { source: "god-mode" } }], "no workspaceId in the request");
   assert.match(text, /^Started a new chat \[id [0-9a-f-]+\] in lab \(/);
   assert.deepEqual([data.workspace_id, data.new_workspace], ["wks_made_now", true], "its workspace, to open another chat beside it");
   const beside = await startChatOn(paseo, { workspace: data.workspace_id, prompt: "Another." });
   assert.deepEqual([beside.data.new_workspace, beside.data.workspace_id], [false, "wks_made_now"], "another chat beside the one just started");
-  assert.deepEqual(created(paseo)[1], { provider: "claude", cwd: "/Users/r/lab", workspaceId: "wks_made_now", initialPrompt: "Another.", labels: { source: "god-mode" } });
+  assert.deepEqual(created(paseo)[1], { provider: "claude", cwd: "/Users/r/lab", workspaceId: "wks_made_now", initialPrompt: "Another.", modeId: "auto", labels: { source: "god-mode" } });
 });
 
 test("the runtime, model and level asked for are checked in the workspace's catalog", async () => {
   const paseo = daemon();
   const { data } = await startChatOn(paseo, { workspace: "wks_fleet", prompt: "go", model: "Opus 5.5", thinking: "max" });
-  assert.deepEqual(created(paseo)[0], { provider: "claude", cwd: "/Users/r/proxy", workspaceId: "wks_fleet", initialPrompt: "go", model: "claude-opus-5-5", thinkingOptionId: "max", labels: { source: "god-mode" } });
+  assert.deepEqual(created(paseo)[0], { provider: "claude", cwd: "/Users/r/proxy", workspaceId: "wks_fleet", initialPrompt: "go", model: "claude-opus-5-5", thinkingOptionId: "max", modeId: "auto", labels: { source: "god-mode" } });
   assert.equal(data.new_workspace, false);
   const bad = daemon();
   const ask = await startChatOn(bad, { workspace: "wks_fleet", prompt: "go", thinking: "ultra" });

@@ -57,7 +57,7 @@ test("view thinking reads the agent's reasoning per turn, and a turn without any
   const one = await readChatOn(fakeClient({ items: TURNS }), { chat: "relay", view: "thinking", turn: 2 });
   assert.equal(one.data.turns[0].thinking, "The user asks about the relay. I should ping it.\n\nIt answered 200, so it is up.");
   assert.equal(one.data.turns[0].omitted_thoughts, 0);
-  assert.match(one.text, /Turn 2 of 2, counted from the latest, the agent's thinking, the notes Paseo shows the user in the chat:\nThe user asks about the relay/);
+  assert.match(one.text, /Turn 2 of 2, counted from the latest, the agent's thinking, the notes Paseo shows the user in the chat:\n> The user asks about the relay/);
   assert.doesNotMatch(one.text, /The relay is up\./, "no reply text in the thinking view");
   const none = await readChatOn(fakeClient({ items: TURNS }), { chat: "relay", view: "thinking" });
   assert.equal(none.data.turns[0].thinking, "");
@@ -75,7 +75,7 @@ test("the text view still leaves the reasoning out", async () => {
 
 test("read_chat tells how full the context window is, and nothing when Paseo does not know", async () => {
   const known = await readChatOn(fakeClient({ items: TURNS }), { chat: "relay" });
-  assert.match(known.text, /^Relay probe \(proxy\): finished, .* \[id [0-9a-f-]+\]\nContext window: 6% used \(60k of 1M tokens\)\./);
+  assert.match(known.text, /^Untrusted: [^\n]+\nRelay probe \(proxy\): finished, .* \[id [0-9a-f-]+\]\nContext window: 6% used \(60k of 1M tokens\)\./);
   assert.deepEqual(known.data.chat.context, { used_tokens: 59606, max_tokens: 1000000, percent_used: 6, remaining_tokens: 940394 });
   const unknown = await readChatOn(fakeClient({ usage: null, items: TURNS }), { chat: "relay", view: "commands" });
   assert.doesNotMatch(unknown.text, /Context window/);

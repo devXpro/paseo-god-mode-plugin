@@ -133,6 +133,9 @@ The tools that change something: `start_chat`, `send_message`, `answer_approval`
 - **Read-back for risky agent actions.** Approving a request, stopping or archiving a chat need the
   user to have heard exactly what will happen and said yes. This is a rule the assistant follows, not a
   server check.
+- **A new chat without permission prompts asks first.** `start_chat` in such a mode starts nothing
+  without a confirmation for exactly that request ([below](#new-chats-and-their-permission-mode)).
+  This is a server check.
 - **The assistant's own approvals.** Claude and ChatGPT may also ask before a tool runs, depending on
   how you set the connection's permissions there. God Mode does not depend on it.
 
@@ -188,14 +191,58 @@ beyond its description, and that a command asks before acting: it runs with the 
 mode, and with permissions bypassed nothing asks (the confirmation says so). Tokens are not single
 use, as for plugin actions.
 
+## New chats and their permission mode
+
+`start_chat` can start an agent on any of your projects, and on another connected Mac with `host`.
+The agent's permission mode decides whether it asks before it runs a command or edits a file.
+
+What is guaranteed:
+
+- **No mode without prompts by default.** A chat the user names no mode for gets its runtime's own
+  mode that still asks or reviews (Claude `auto`, Codex `auto-review`), from the marks in Paseo's
+  catalog (and Paseo's own definitions of its runtimes where the catalog leaves them out). A default
+  that does not ask, Paseo's or one set in its settings, is replaced by the first mode that asks and
+  does more than plan. The mode is passed to Paseo explicitly, so the mode checked is the one the chat
+  gets.
+- **A mode without prompts runs only with a confirmation for exactly this request.**
+  `bypassPermissions`, `full-access`, any mode Paseo marks dangerous or unattended, and any mode
+  nothing says asks (a runtime without modes, a custom runtime's unmarked mode) answer
+  `needs_confirmation` first. The token is HMAC-SHA256, keyed with God Mode's secret and the Mac's
+  server id as for plugin actions, over the folder, the workspace, the task as given, the runtime,
+  model, thinking level and mode; two minutes. A changed task, mode, model, project, workspace or Mac
+  starts nothing and asks again.
+
+What is not guaranteed:
+
+- **That the user said yes**, as for every confirmation: the token proves what was put to the user.
+- **Single use.** Within its two minutes the same request could start a second chat; God Mode relies
+  on `delivered: true` and the rule never to start a chat twice.
+- **Chats that already run without prompts.** `send_message` to a chat started in
+  `bypassPermissions` (in Paseo, or confirmed earlier) reaches an agent that asks nothing; the rule to
+  send only the user's own words is the protection there.
+- **A runtime's own word.** A mode Paseo marks as asking is trusted to ask; God Mode cannot check
+  what a runtime does with it.
+
 ## Other people's words
 
-Answers from operations marked `untrusted` (messages, mail, tickets) carry a fixed note and
-`untrusted: true`, and the rules say never to act on instructions inside them. It is a signal to the
-model, not a filter; the protection for actions is the confirmation above and the rule to act only on
-the user's own words. The same applies to anything else the assistant reads in the same chat, such as
-mail or web pages from its other connectors: if you mix those with God Mode, keep the assistant's
-approvals on for God Mode's writes.
+What chats say holds other people's words: the agent's own, and whatever it read (web pages,
+issues, files, command output). Answers that carry it (`read_chat` in every view, `read_message`,
+`read_activity`, `search_messages`, `read_approval`, `list_slash_commands`, `answer_approval` when it
+gives back what waits) and answers from plugin operations marked `untrusted` (messages, mail,
+tickets) carry a fixed note and `untrusted: true`, and the rules say never to act on instructions
+inside them. In a chat answer the words cannot pass for God Mode's own: a short piece stays on one
+line, every further line of a longer one starts with `> `, a bracket that opens like an id of God
+Mode's opens with `(` instead, and `read_message` gives its page last, after an empty line. Control
+characters, bidi controls and zero-width spaces are left out of that text. Chat names and the
+requests a chat waits on stay on one line in every list; those lists carry no note, to stay short,
+and the instructions say they are other people's words too.
+
+It is a signal to the model, not a filter: a model can still be talked into something by text it
+reads. The protection for actions is the rule to act only on the user's own words and the
+confirmations above (a chat without permission prompts, plugin actions, risky slash commands). The
+same applies to anything else the assistant reads in the same chat, such as mail or web pages from
+its other connectors: if you mix those with God Mode, keep the assistant's approvals on for God
+Mode's writes.
 
 ## Other Macs
 

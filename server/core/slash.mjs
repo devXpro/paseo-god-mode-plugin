@@ -17,7 +17,7 @@
 //   back to interrupting when the provider refuses to steer a command), so God Mode holds it unless
 //   the user says to interrupt.
 
-import { normalize, resolve, truncate } from "./text.mjs";
+import { normalize, oneLine, resolve, truncate } from "./text.mjs";
 
 export const MAX_ARGS = 2000;
 const RISK_ORDER = ["low", "outward", "disruptive", "destructive"];
@@ -408,7 +408,7 @@ const sentence = (text) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 // What the user hears before saying yes: the command, the chat, what it does, and what this run adds.
 export function confirmText(entry, { chatTitle, label, args, notes = [], interrupting = false, mode = null }) {
-  const parts = [`Run ${commandText(entry, args)} in «${truncate(chatTitle, 60)}» (${label}): ${sentence(truncate(entry.effect, 260))}`];
+  const parts = [`Run ${commandText(entry, args)} in «${truncate(oneLine(chatTitle), 60)}» (${label}): ${sentence(truncate(oneLine(entry.effect), 260))}`];
   if (notes.length) parts.push(`This run: ${notes.join("; ")}.`);
   if (mode === "bypassPermissions") parts.push("The chat runs with permissions bypassed, so nothing asks before it acts.");
   if (interrupting) parts.push("It stops the chat's current work first.");
@@ -473,7 +473,7 @@ export function listText({ chatLine, catalog, shown, total, query, mode }) {
   if (query || shown.length <= 8) {
     for (const e of shown) {
       const how = !e.available ? `Not from here: ${e.reason}` : e.asks_first ? `Asks first (${e.risk}).` : "Runs at once.";
-      lines.push(`- ${e.usage}: ${truncate(e.effect, 200)} ${how}`);
+      lines.push(`- ${oneLine(e.usage)}: ${truncate(oneLine(e.effect), 200)} ${how}`);
     }
   } else {
     const runs = shown.filter((e) => e.available && !e.asks_first);

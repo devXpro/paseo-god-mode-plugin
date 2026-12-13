@@ -11,7 +11,7 @@
 //   node server/core/probe.mjs images [chat] [--turn N] [--image N] [--count N] [--save DIR]
 //   node server/core/probe.mjs search <query…> [--project P] [--chat C] [--archived] [--scan 20] [--limit 10]
 //   node server/core/probe.mjs models [provider]
-//   node server/core/probe.mjs start <project|-> <prompt…> [--workspace W] [--provider P] [--model M] [--thinking T] [--mode M]
+//   node server/core/probe.mjs start <project|-> <prompt…> [--workspace W] [--provider P] [--model M] [--thinking T] [--mode M] [--confirm TOKEN]
 //   node server/core/probe.mjs set <chat> [--model M] [--thinking T]
 //   node server/core/probe.mjs send <chat> <text…> [--if-busy steer|interrupt]
 //   node server/core/probe.mjs approve <chat> allow|deny [--request ID]
@@ -161,6 +161,7 @@ const operations = {
       model: values.model,
       thinking: values.thinking,
       mode: values.mode,
+      confirmation: values.confirm,
     }),
   set: () => setChatModel(daemon, { chat: first, model: values.model, thinking: values.thinking }),
   send: () =>

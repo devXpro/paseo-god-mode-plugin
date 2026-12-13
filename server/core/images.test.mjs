@@ -152,14 +152,14 @@ test("an unknown chat asks which one instead of guessing", async () => {
 test("read_chat says [image N] and points to show_images, never the file path", async () => {
   const client = fakeClient([FLEET]);
   const one = await readChatOn(client, { chat: "fleet" });
-  assert.match(one.text, /Agent replied: Taking it\.\n\n\[image 1\]\n\nThe login page renders without errors now\./);
+  assert.match(one.text, /Agent replied: Taking it\.\n>\n> \[image 1\]\n>\n> The login page renders without errors now\./);
   assert.match(one.text, /1 image\(s\) in turn 1: show_images \(turn 1\) puts them on the user's screen\./);
   assert.deepEqual(one.data.turns[0].images, [{ n: 1, name: "image 1", viewable: true }]);
   assert.equal(one.data.turns[0].agent_text.includes("file://"), false);
   for (const leak of [TEMP, "file://", HASH]) assert.ok(!JSON.stringify(one).includes(leak), leak);
   assert.deepEqual(client.reads, [], "reading a chat reads no image");
   const both = await readChatOn(client, { chat: "fleet", turns: 2 });
-  assert.match(both.text, /Agent: Chart ready: \[image 1\]\n\nAnd the docs one: \[image 2\]/);
+  assert.match(both.text, /Agent: Chart ready: \[image 1\]\n  >\n  > And the docs one: \[image 2\]/);
   assert.match(both.text, / {2}2 image\(s\) in turn 2: show_images \(turn 2\)/);
   assert.deepEqual(both.data.turns[0].images, [
     { n: 1, name: "chart", viewable: true },

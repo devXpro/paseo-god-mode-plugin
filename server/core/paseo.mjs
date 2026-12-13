@@ -38,7 +38,7 @@ import {
   imageTarget,
   isStep,
   joined,
-  latestFirstWithin,
+  latestFirst,
   MESSAGE_MODES,
   MESSAGE_PAGE,
   MESSAGE_PIECE,
@@ -48,10 +48,12 @@ import {
   messageWindow,
   namedChat,
   normalize,
+  oneLine,
   parseMessageRef,
   pinnedResult,
   pinResult,
   pinRowFor,
+  quoted,
   resolve,
   rowQuestion,
   rowsQuestion,
@@ -105,7 +107,7 @@ import {
   splitCommand,
   withoutRepeatAfterCompaction,
 } from "./slash.mjs";
-import { catalogEntry, CHANGEABLE, changeResult, chooseChange, chooseStart, modelsData, modelsText, pickProvider, runtimeOf } from "./models.mjs";
+import { catalogEntry, CHANGEABLE, changeResult, chooseChange, chooseStart, modeGuard, modelsData, modelsText, pickProvider, runtimeOf } from "./models.mjs";
 import { answeredResult, answerResponse, approvalResult, prepareAnswers, questionsNeedAnswers } from "./questions.mjs";
 
 const CONNECT_TIMEOUT_MS = 5_000;
@@ -713,7 +715,16 @@ function chatHeader(target) {
   return [chatLine(target), contextLine(contextOf(target.usage))].filter(Boolean).join("\n");
 }
 
-const OMITTED = /^\((\d+) earlier message\(s\) omitted\)\n\n/;
+// Said first in every answer that carries what a chat said, ran or asks: the plugins' note for other
+// people's words, and where they are in the text (the quoting in text.mjs keeps them apart).
+export const CHAT_NOTE = `${UNTRUSTED_NOTE} Here that is the chat's words: names, text after a label, lines starting with ">", and all after an empty line.`;
+
+// An answer with a chat's words in it, marked so in its text and its data. A question about which
+// chat, or invalid arguments, is God Mode's own and passes as it is.
+function marked(result) {
+  if (!result?.data || result.data.needs_clarification) return result;
+  return { text: `${CHAT_NOTE}\n${result.text}`, data: { ...result.data, untrusted: true } };
+}
 
 // What read_chat cut from a turn, in words, so a cut text is never taken for the whole message. The
 // way to the rest is read_message, with the id of the message that was cut.
@@ -748,10 +759,8 @@ function renderTurnsText(target, loaded, max) {
   const userMax = loaded.turns.length === 1 ? 300 : 200;
   const shaped = loaded.turns.map((t) => {
     const { user, agent, final, finalSeq, images, errors, thinking, calls } = turnText(t);
-    const reply = latestFirstWithin(agent, perTurn);
-    const shownReply = reply.replace(OMITTED, "");
+    const { text: shownReply, omitted } = latestFirst(agent, perTurn);
     return {
-      reply,
       data: {
         turn: t.turn,
         position: t.position,
@@ -766,7 +775,7 @@ function renderTurnsText(target, loaded, max) {
         agent_chars: charCount(final),
         agent_text_truncated: final.trim() !== "" && !shownReply.includes(final.trim()),
         agent_message_id: finalSeq === null ? null : messageRef("agent", finalSeq),
-        omitted_messages: Number(reply.match(OMITTED)?.[1] ?? 0),
+        omitted_messages: omitted,
         errors,
         ...(images.length ? { images: images.map((i) => imageRef(i, target.cwd)) } : {}),
         ...turnHolds(t, { thinking, calls }),
@@ -779,12 +788,13 @@ function renderTurnsText(target, loaded, max) {
   if (turns.length === 1) {
     // The single-turn layout predates batch reads; kept as it was.
     const [t] = turns;
+    const omitted = t.omitted_messages ? ` (${t.omitted_messages} earlier message(s) omitted)` : "";
     text = [
       header,
       `Turn ${t.turn} of ${loaded.total}, counted from the latest.`,
-      `User asked: ${t.user_text}`,
-      shaped[0].reply ? `Agent replied: ${shaped[0].reply}` : "Agent has not replied in this turn yet.",
-      ...t.errors.map((e) => `Error: ${e}`),
+      `User asked: ${quoted(t.user_text)}`,
+      t.agent_text ? `Agent replied${omitted}: ${quoted(t.agent_text)}` : "Agent has not replied in this turn yet.",
+      ...t.errors.map((e) => `Error: ${quoted(e)}`),
       ...(cutParts(t).length ? [`Cut: ${cutParts(t).join(", ")}. read_message gives a whole message, or its start or end.`] : []),
       ...(t.images ? [imageHint(t.turn, t.images.length)] : []),
       ...(holdsLine(t) ? [holdsLine(t)] : []),
@@ -795,9 +805,9 @@ function renderTurnsText(target, loaded, max) {
       `Turns ${turns[turns.length - 1].turn}-${turns[0].turn} of ${loaded.total} counted from the latest, oldest first:`,
       ...turns.flatMap((t) => [
         `- Turn ${t.turn} (${t.started_at ?? "time unknown"}):`,
-        `  User: ${t.user_text}`,
-        `  Agent: ${t.agent_text || "(no reply yet)"}${t.omitted_messages ? ` (${t.omitted_messages} earlier message(s) omitted)` : ""}`,
-        ...t.errors.map((e) => `  Error: ${e}`),
+        `  User: ${quoted(t.user_text, "  ")}`,
+        t.agent_text ? `  Agent${t.omitted_messages ? ` (${t.omitted_messages} earlier message(s) omitted)` : ""}: ${quoted(t.agent_text, "  ")}` : "  Agent: (no reply yet)",
+        ...t.errors.map((e) => `  Error: ${quoted(e, "  ")}`),
         ...(cutParts(t).length ? [`  Cut: ${cutParts(t).join(", ")}. read_message turn ${t.turn} gives a whole message, or its start or end.`] : []),
         ...(t.images ? [`  ${imageHint(t.turn, t.images.length)}`] : []),
         ...(holdsLine(t) ? [`  ${holdsLine(t)}`] : []),
@@ -845,7 +855,7 @@ function renderTurnsCommands(target, loaded, max, { offset = 0 } = {}) {
     lines.push(
       t.total_tool_calls === 0
         ? `Turn ${t.turn} of ${loaded.total}, counted from the latest: no commands or tool calls.`
-        : `Turn ${t.turn} of ${loaded.total}, counted from the latest, ${scope}:${cutLine}${onward}${t.tool_calls.length ? `\n${truncate(t.tool_calls.map((c) => c.text).join("\n"), perTurn)}` : ""}`,
+        : `Turn ${t.turn} of ${loaded.total}, counted from the latest, ${scope}:${cutLine}${onward}${t.tool_calls.length ? `\n${quoted(truncate(t.tool_calls.map((c) => c.text).join("\n"), perTurn), "", { all: true })}` : ""}`,
     );
   }
   return { text: lines.join("\n"), data: { chat: chatData(target), total_turns: loaded.total, turns } };
@@ -857,15 +867,14 @@ function renderTurnsThinking(target, loaded, max, { elsewhere = null } = {}) {
   const perTurn = Math.floor(max / loaded.turns.length);
   const turns = loaded.turns.map((t) => {
     const thoughts = turnText(t).thinking;
-    const kept = latestFirstWithin(thoughts, perTurn);
-    const shown = kept.replace(OMITTED, "");
+    const { text: shown, omitted } = latestFirst(thoughts, perTurn);
     const whole = joined(thoughts);
     return {
       turn: t.turn,
       position: t.position,
       started_at: toIso(t.startedAt),
       thinking: shown,
-      omitted_thoughts: Number(kept.match(OMITTED)?.[1] ?? 0),
+      omitted_thoughts: omitted,
       // A turn longer than one page shows only its end, so its length is not known here.
       ...(whole ? { thinking_id: messageRef("thinking", t.start), thinking_chars: t.complete ? charCount(whole) : null, thinking_truncated: shown !== whole || !t.complete } : {}),
     };
@@ -877,12 +886,12 @@ function renderTurnsThinking(target, loaded, max, { elsewhere = null } = {}) {
     const cut = t.thinking_truncated ? `\nCut: the turn's thinking has ${size} (message_id ${t.thinking_id}); read_message reads it whole.` : "";
     lines.push(
       t.thinking
-        ? `${where}, the agent's thinking, the notes Paseo shows the user in the chat${t.omitted_thoughts ? ` (${t.omitted_thoughts} earlier part(s) omitted)` : ""}:${cut}\n${t.thinking}`
+        ? `${where}, the agent's thinking, the notes Paseo shows the user in the chat${t.omitted_thoughts ? ` (${t.omitted_thoughts} earlier part(s) omitted)` : ""}:${cut}\n${quoted(t.thinking, "", { all: true })}`
         : `${where}: no thinking in this turn.`,
     );
   }
   if (elsewhere) {
-    const found = elsewhere.turns.map((t) => `turn ${t.turn}${t.prompt ? `, asked "${truncate(t.prompt, 80)}"` : ""} (${t.thinking_chars} characters)`).join("; ");
+    const found = elsewhere.turns.map((t) => `turn ${t.turn}${t.prompt ? `, asked "${truncate(oneLine(t.prompt), 80)}"` : ""} (${t.thinking_chars} characters)`).join("; ");
     const beyond = elsewhere.all ? "" : `; turns before the latest ${elsewhere.looked} were not looked at: view thinking with turn ${elsewhere.looked + 1} and turns 10 looks further back`;
     lines.push(
       elsewhere.turns.length
@@ -965,7 +974,7 @@ async function searchChat(client, chat, query, perChat, offset = 0) {
 }
 
 function matchLine(chat, m) {
-  return `${chatName(chat)} (${chat.project}), turn ${m.turn} (${m.role}): ${m.snippet} [id ${chat.id}${m.message_id ? `, message_id ${m.message_id}` : ""}]`;
+  return `${chatName(chat)} (${oneLine(chat.project)}), turn ${m.turn} (${m.role}): ${m.snippet} [id ${chat.id}${m.message_id ? `, message_id ${m.message_id}` : ""}]`;
 }
 
 // A read that took the one active chat among several matches says so before its answer.
@@ -988,7 +997,7 @@ export async function readChatOn(client, { chat, view = "text", turn = 1, turns 
   const target = picked.chat;
   const loaded = await loadTurns(client, target.id, from, count);
   if (loaded.missing) {
-    return withNote({ text: `${chatLine(target)}\n${loaded.missing}`, data: { chat: chatData(target), total_turns: loaded.total, turns: [] } }, picked.note);
+    return marked(withNote({ text: `${chatLine(target)}\n${loaded.missing}`, data: { chat: chatData(target), total_turns: loaded.total, turns: [] } }, picked.note));
   }
   const renderer = RENDERERS[view] ?? renderTurnsText;
   const blank = renderer === renderTurnsThinking && loaded.turns.some((t) => !joined(turnText(t).thinking));
@@ -998,7 +1007,7 @@ export async function readChatOn(client, { chat, view = "text", turn = 1, turns 
   const next = from + count <= loaded.total ? from + count : null;
   result.data.next_turn = next;
   if (count > 1 && next) result.text += `\n${loaded.total - next + 1} earlier turn(s): read_chat with turn ${next} reads on.`;
-  return withNote(result, picked.note);
+  return marked(withNote(result, picked.note));
 }
 
 // ---- read_message -------------------------------------------------------------------------------
@@ -1147,11 +1156,11 @@ export async function readMessageOn(client, { chat, role = "agent", turn = 1, me
     ref,
   });
   if (found.missing) {
-    return withNote({ text: `${chatLine(target)}\n${found.missing}`, data: { chat: chatData(target), total_turns: found.total, missing: found.missing } }, picked.note);
+    return marked(withNote({ text: `${chatLine(target)}\n${found.missing}`, data: { chat: chatData(target), total_turns: found.total, missing: found.missing } }, picked.note));
   }
   const window = messageWindow(found.text, { mode: how, size: width, offset });
   const text = messageText({ chatLine: chatLine(target), found, mode: how, window, size: width, asked: offset });
-  return withNote({ text, data: messageData({ chat: chatData(target), found, mode: how, size: width, window, cwd: target.cwd }) }, picked.note);
+  return marked(withNote({ text, data: messageData({ chat: chatData(target), found, mode: how, size: width, window, cwd: target.cwd }) }, picked.note));
 }
 
 // The images in `count` turns of a chat starting at turn `from`, newest first: each with its turn,
@@ -1321,7 +1330,7 @@ export async function readActivityOn(client, { chat, maxChars, offset } = {}) {
     // models and efforts are all there. A whole page fits the longest text, so each keeps its line.
     const activity = await activityOf(client, picked.chat, { offset: offset ?? 0 });
     const summary = activity.working ? "working" : "not working";
-    return withNote({ text: truncate(activityText(activity), clamp(maxChars ?? 6000, 200, 6000)), data: { summary, chats: [activity] } }, picked.note);
+    return marked(withNote({ text: truncate(activityText(activity), clamp(maxChars ?? 6000, 200, 6000)), data: { summary, chats: [activity] } }, picked.note));
   }
   const max = clamp(maxChars ?? 1500, 200, 6000);
   const now = Date.now();
@@ -1334,7 +1343,7 @@ export async function readActivityOn(client, { chat, maxChars, offset } = {}) {
   const activities = await Promise.all(working.map((c) => activityOf(client, c, { known: c.subagents })));
   const helpers = activities.reduce((n, a) => n + a.subagents_running, 0);
   const summary = `${activities.length} chat(s) working, ${helpers} subagent(s) running.`;
-  return { text: truncate([summary, ...activities.map(activityText)].join("\n"), max), data: { summary, chats: activities } };
+  return marked({ text: truncate([summary, ...activities.map(activityText)].join("\n"), max), data: { summary, chats: activities } });
 }
 
 // Finds where something was said, across many chats at once: Paseo searches
@@ -1399,12 +1408,14 @@ export async function searchMessagesOn(client, { query, project, chat, includeAr
   data.total_matches = totalMatches;
   const shown = matches.length < totalMatches ? `; ${matches.length} of ${atLeast}${totalMatches} matches shown, newest first` : "";
   const onward = data.next_offset ? `${totalMatches - data.next_offset} older match(es): search_messages with this chat and offset ${data.next_offset} shows them.` : null;
-  return withNote(
-    {
-      text: [`"${query}" found in ${hits.length} of ${candidates.length} chat(s) searched${shown}:`, ...matches.map((m) => matchLine(m.chat, m)), onward].filter(Boolean).join("\n"),
-      data,
-    },
-    note,
+  return marked(
+    withNote(
+      {
+        text: [`"${query}" found in ${hits.length} of ${candidates.length} chat(s) searched${shown}:`, ...matches.map((m) => matchLine(m.chat, m)), onward].filter(Boolean).join("\n"),
+        data,
+      },
+      note,
+    ),
   );
 }
 
@@ -1413,15 +1424,28 @@ export async function searchMessagesOn(client, { query, project, chat, includeAr
 const NOT_WAITING = { text: "Not waiting for the reply; offer to check later with read_chat.", data: { outcome: "not_waiting", delivered: true } };
 
 export async function startChat(target, args = {}) {
-  return withDaemon(target, (client) => startChatOn(client, args));
+  // Confirmations are signed with God Mode's secret, for the Mac they were issued on.
+  return withDaemon(target, (client, place) => startChatOn(client, { ...args, secret: place.secret }));
+}
+
+// What the user hears before a chat starts in a mode without permission prompts.
+function startConfirmText(choice, where, prompt, guard) {
+  const { provider } = choice;
+  const mode = provider.modes.find((m) => m.id === choice.mode);
+  const model = choice.model?.label ?? "its default model";
+  const how = choice.mode ? `in mode ${mode?.label ?? choice.mode}` : "with no permission mode";
+  const why = guard === "unattended" ? "the agent then runs commands and edits files without asking" : "nothing says the agent asks before it acts";
+  return `Start a ${provider.label} chat (${model}${choice.thinking ? `, thinking ${choice.thinking}` : ""}) in ${where} ${how}: ${why}. The task: "${truncate(oneLine(prompt), 200)}". Start it?`;
 }
 
 // start_chat over an open connection (tests drive it with a fake client). The runtime, model,
 // thinking level and mode are checked against Paseo's catalog first (see Models below); `defaults`
-// are God Mode's defaults for new chats, used where they fit the runtime the chat gets. Without
+// are defaults for new chats, used where they fit the runtime the chat gets. Without
 // `workspace` the chat gets a workspace of its own, as Paseo's New chat does; with one it opens in that
-// workspace as another tab, in its folder, and Paseo keeps the workspace's name.
-export async function startChatOn(client, { project, workspace, prompt, provider, model, thinking, mode, defaults = {} } = {}) {
+// workspace as another tab, in its folder, and Paseo keeps the workspace's name. A chat whose mode is
+// not known to keep the agent asking (bypassPermissions, full-access, or a runtime without modes)
+// starts only with a confirmation God Mode issued for exactly this request on this Mac.
+export async function startChatOn(client, { project, workspace, prompt, provider, model, thinking, mode, defaults = {}, confirmation, secret, now = Date.now() } = {}) {
   let place;
   if (workspace) {
     const picked = await pickWorkspace(client, workspace, project);
@@ -1435,6 +1459,39 @@ export async function startChatOn(client, { project, workspace, prompt, provider
   const chosen = chooseStart(await fetchCatalog(client, place.directory), { provider, model, thinking, mode }, defaults);
   if (chosen.ask) return chosen.ask;
   const { choice } = chosen;
+  const where = place.workspaceId ? `${place.name}, in its workspace "${truncate(oneLine(place.workspace), 70)}"` : place.name;
+  const guard = modeGuard(choice.provider, choice.mode);
+  if (guard !== "guarded") {
+    // Everything the new agent gets; the Mac is in the secret.
+    const subject = {
+      tool: "start_chat",
+      provider: choice.provider.id,
+      cwd: place.directory,
+      workspace: place.workspaceId ?? null,
+      prompt,
+      model: choice.model?.id ?? null,
+      thinking: choice.thinking ?? null,
+      mode: choice.mode ?? null,
+    };
+    const verdict = confirmation ? await checkConfirmation(secret, confirmation, subject, now) : "none";
+    if (verdict !== "ok") {
+      const { token, expiresAt } = await issueConfirmation(secret, subject, now);
+      const say = startConfirmText(choice, where, prompt, guard);
+      const why = { expired: "That confirmation expired. ", mismatch: "That confirmation was for another request. " }[verdict] ?? "";
+      return {
+        text: `${why}Not started yet: this chat would run ${guard === "unattended" ? "without permission prompts" : "in a mode not known to ask before it acts"}, so it asks first. Tell the user: "${say}" Only after they say yes, call start_chat again with the same arguments plus this confirmation [confirmation ${token}].`,
+        data: {
+          project: place.name,
+          ...runtimeOf(choice).data,
+          outcome: "needs_confirmation",
+          delivered: false,
+          confirm_text: say,
+          confirmation: token,
+          expires_at: expiresAt,
+        },
+      };
+    }
+  }
   const agent = await client.createAgent({
     provider: choice.provider.id,
     cwd: place.directory,
@@ -1447,7 +1504,6 @@ export async function startChatOn(client, { project, workspace, prompt, provider
   });
   const runtime = runtimeOf(choice, agent);
   const outcome = NOT_WAITING;
-  const where = place.workspaceId ? `${place.name}, in its workspace "${truncate(place.workspace, 70)}"` : place.name;
   const workspaceId = agent.workspaceId ?? place.workspaceId;
   return {
     text: `Started a new chat [id ${agent.id}] in ${where} (${runtime.text}); the task arrived. Do not start it again.\n${outcome.text}`,
@@ -1532,10 +1588,10 @@ export async function answerApprovalOn(client, { chat, decision, request } = {})
       ? `Nothing was ${verb}: that request no longer waits (answered in Paseo, withdrawn or replaced). The user has not heard what waits now:`
       : `Nothing was ${verb}: answer_approval answers only the request the user heard, by its [request …] id. What waits:`;
     const lines = read.text.split("\n");
-    return {
+    return marked({
       text: [lines[0], head, ...lines.slice(1), "Tell the user what it asks; only after their answer to that request, call answer_approval with its [request …]."].join("\n"),
       data: { chat_id: target.id, done: false, outcome: id ? "request_changed" : "needs_request", what: null, requests: read.data.requests },
-    };
+    });
   }
   const behavior = decision === "allow" ? "allow" : "deny";
   // Questions take answers (answer_questions); denying dismisses them, as Paseo's own Dismiss does.
@@ -1550,7 +1606,7 @@ export async function answerApprovalOn(client, { chat, decision, request } = {})
   };
   await client.respondToPermissionAndWait(target.id, permission.id, response, 10_000);
   return {
-    text: `${behavior === "allow" ? "Allowed" : "Denied"}: ${what} in ${namedChat(target)}.`,
+    text: `${behavior === "allow" ? "Allowed" : "Denied"}: ${oneLine(what)} in ${namedChat(target)}.`,
     data: { chat_id: target.id, done: true, kind: permission.kind, decision: behavior, request: permission.id, what },
   };
 }
@@ -1569,7 +1625,7 @@ export async function readApproval(target, args = {}) {
 export async function readApprovalOn(client, { chat } = {}) {
   const picked = await pickChat(client, chat, undefined, { read: true });
   if (picked.ask) return picked.ask;
-  return withNote(approvalResult(picked.chat), picked.note);
+  return marked(withNote(approvalResult(picked.chat), picked.note));
 }
 
 export async function answerQuestions(target, args = {}) {
@@ -1882,7 +1938,7 @@ export async function listSlashCommandsOn(client, { chat, query, limit = 60 } = 
   const matching = words ? filterCommands(catalog, words) : catalog.entries;
   const shown = matching.slice(0, clamp(Math.trunc(limit) || 60, 1, 100));
   const text = listText({ chatLine: chatLine(target), catalog, shown, total: matching.length, query: words, mode: target.mode });
-  return withNote(
+  return marked(withNote(
     {
       text: shown.length < matching.length ? `${text}\n${matching.length - shown.length} more not shown; narrow it with a query.` : text,
       data: {
@@ -1898,7 +1954,7 @@ export async function listSlashCommandsOn(client, { chat, query, limit = 60 } = 
       },
     },
     picked.note,
-  );
+  ));
 }
 
 export async function runSlashCommand(target, args = {}) {
@@ -1908,7 +1964,7 @@ export async function runSlashCommand(target, args = {}) {
 
 function commandQuestion(target, catalog, query, candidates) {
   if (candidates.length) {
-    return clarification("command", query, candidatesText("command", query, candidates.map((e) => `${e.usage}: ${truncate(e.effect, 100)}`)), candidates.map((e) => e.name));
+    return clarification("command", query, candidatesText("command", query, candidates.map((e) => `${oneLine(e.usage)}: ${truncate(oneLine(e.effect), 100)}`)), candidates.map((e) => e.name));
   }
   const runnable = catalog.entries.filter((e) => e.available).map((e) => e.name);
   return clarification(

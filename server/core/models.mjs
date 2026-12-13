@@ -2,6 +2,7 @@
 // Codex…) with its models, each model's thinking levels, and the provider's permission modes, the
 // same lists Paseo's own New chat offers. And the matching of what the user said against them.
 // Pure, so it is unit-tested in core/models.test.mjs; paseo.mjs fetches the catalog.
+import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import { chatName, normalize, resolve, truncate } from "./text.mjs";
 
 // The runtime a new chat gets when nothing names one, as before the catalog existed.
@@ -25,7 +26,49 @@ export function catalogEntry(entry, listedModels = {}, listedModes = {}) {
     error: available ? null : String(listedModels.error || entry.error || "not installed or not set up"),
     models: available ? listedModels.models : [],
     modes: available ? (listedModes.modes ?? entry.modes ?? []) : [],
+    // The mode Paseo gives a chat started without one: as its catalog says, else as Paseo defines its
+    // own runtimes. Null: Paseo leaves it to the agent (OpenCode), or the runtime has no modes (Pi).
+    defaultMode: entry.defaultModeId ?? builtIn(entry.provider)?.defaultModeId ?? null,
   };
+}
+
+// Paseo's own definition of a built-in runtime; null for a custom one.
+function builtIn(provider) {
+  try {
+    return getAgentProviderDefinition(provider);
+  } catch {
+    return null;
+  }
+}
+
+// ---- Modes that ask, and modes that do not --------------------------------------------------------
+// Paseo marks each permission mode in its catalog: colorTier safe, moderate or planning keeps the
+// agent asking (or reviewing) before it acts; dangerous, or isUnattended, lets it run anything without
+// a prompt (Claude's bypassPermissions, Codex's full-access, Copilot's allow-all, Oh My Pi's full).
+// The built-in runtimes' marks are known when a catalog leaves them out.
+const GUARDED = new Set(["safe", "moderate", "planning"]);
+const UNATTENDED = new Set(["bypassPermissions", "full-access", "allow-all"]);
+
+// A mode as the catalog lists it and as Paseo defines it for a built-in runtime: either may carry the marks.
+const marksOf = (provider, modeId) => [provider.modes.find((m) => m.id === modeId), builtIn(provider.id)?.modes?.find((m) => m.id === modeId)].filter(Boolean);
+const tierOf = (provider, modeId) => marksOf(provider, modeId).find((m) => m.colorTier)?.colorTier;
+
+// "guarded", "unattended", or "unknown" (no mode, or one nothing says asks): only a guarded mode
+// starts a chat without the user's confirmation.
+export function modeGuard(provider, modeId) {
+  if (!modeId) return "unknown";
+  if (UNATTENDED.has(modeId) || marksOf(provider, modeId).some((m) => m.isUnattended || m.colorTier === "dangerous")) return "unattended";
+  return GUARDED.has(tierOf(provider, modeId)) ? "guarded" : "unknown";
+}
+
+// The mode a new chat gets when the user names none: the runtime's default where it is guarded (Claude
+// auto, Codex auto-review), else the first guarded mode that works rather than only plans (Oh My Pi's
+// write, OpenCode's build), else the runtime's default, which then asks first. Undefined: no mode.
+export function guardedDefault(provider) {
+  const own = provider.defaultMode ?? undefined;
+  if (modeGuard(provider, own) === "guarded") return own;
+  const works = provider.modes.find((m) => modeGuard(provider, m.id) === "guarded" && tierOf(provider, m.id) !== "planning");
+  return works?.id ?? own;
 }
 
 // The model a chat of this provider gets when none is named, as Paseo marks it.
@@ -111,7 +154,8 @@ export function pickMode(provider, query) {
 }
 
 // What a new chat runs on: the runtime, model, thinking level and mode the user asked for, checked
-// against the project's catalog, plus God Mode's defaults (bypassPermissions) where they fit. Returns { choice } or
+// against the project's catalog, plus `defaults` where they fit; a mode left unnamed is a guarded one
+// (guardedDefault), never one without prompts. Returns { choice } or
 // { ask }: something Paseo does not offer comes back to the user, and nothing starts. A default
 // that does not fit (a Claude mode for a Codex chat, a model of another runtime) is left out, so the
 // runtime's own default applies. The runtime: the one named, else the model's, else Claude.
@@ -156,6 +200,7 @@ export function chooseStart(catalog, requested = {}, defaults = {}) {
   } else if (defaults.mode) {
     mode = pickMode(provider, defaults.mode).mode;
   }
+  mode ??= guardedDefault(provider);
   return { choice: { provider, model, thinking, mode } };
 }
 

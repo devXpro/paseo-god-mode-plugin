@@ -3,7 +3,13 @@
 // the model and effort it gives for each. No network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readActivityOn } from "./paseo.mjs";
+import { CHAT_NOTE, readActivityOn } from "./paseo.mjs";
+
+// An answer with a chat's words starts with the note that marks them; the rest is as before.
+const body = (text) => {
+  assert.ok(text.startsWith(`${CHAT_NOTE}\n`), "marked untrusted");
+  return text.slice(CHAT_NOTE.length + 1);
+};
 
 // readActivityOn reads the clock itself, so the fixture is laid out from now.
 const NOW = Date.now();
@@ -190,7 +196,7 @@ test("what Paseo did not report stays unknown for a finished subagent: never the
   assert.match(text, /model not reported, Max effort/);
   assert.match(text, /model and effort not reported/);
   // The chat's own model heads the answer; the subagents' lines never borrow it.
-  const [head, ...subagentLines] = text.split("\n");
+  const [head, ...subagentLines] = body(text).split("\n");
   assert.match(head, /\[id [^\]]+\] on claude-opus-5-5, max effort, is not working now/);
   assert.doesNotMatch(subagentLines.join("\n"), /claude-opus-5-5/);
 });

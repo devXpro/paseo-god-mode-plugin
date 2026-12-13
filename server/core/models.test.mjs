@@ -4,7 +4,7 @@
 // listed on 2026-10-20 (Claude Code and Codex installed, Copilot not, Antigravity broken).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { catalogEntry, chooseStart, modelsData, modelsText, pickModel, pickMode, pickProvider, pickThinking, runtimeOf } from "./models.mjs";
+import { catalogEntry, chooseStart, guardedDefault, modeGuard, modelsData, modelsText, pickModel, pickMode, pickProvider, pickThinking, runtimeOf } from "./models.mjs";
 import { listModelsOn, startChatOn } from "./paseo.mjs";
 
 const levels = (ids, preferred) => ids.map((id) => ({ id, label: id === "xhigh" ? "Extra High" : id === "ultracode" ? "Ultra Code" : id[0].toUpperCase() + id.slice(1), ...(id === preferred ? { isDefault: true } : {}) }));
@@ -140,11 +140,11 @@ test("pickThinking and pickMode take ids or names, only what the model or runtim
 
 test("chooseStart: the runtime is the one named, else the model's, else Claude", () => {
   const plain = chooseStart(CATALOG).choice;
-  assert.deepEqual([plain.provider.id, plain.model, plain.thinking, plain.mode], ["claude", null, undefined, undefined]);
+  assert.deepEqual([plain.provider.id, plain.model, plain.thinking, plain.mode], ["claude", null, undefined, "auto"], "Claude's own default mode, which still asks");
   const astra = chooseStart(CATALOG, { model: "GPT-6-Astra", thinking: "high", mode: "full access" }).choice;
   assert.deepEqual([astra.provider.id, astra.model.id, astra.thinking, astra.mode], ["codex", "gpt-6-astra", "high", "full-access"]);
   const codex = chooseStart(CATALOG, { provider: "codex" }).choice;
-  assert.deepEqual([codex.provider.id, codex.model], ["codex", null], "the runtime's own default model");
+  assert.deepEqual([codex.provider.id, codex.model, codex.mode], ["codex", null, "auto-review"], "the runtime's own default model and guarded mode");
   assert.equal(asked(chooseStart(CATALOG, { provider: "claude", model: "gpt-6.1-sol" })).kind, "model");
   assert.equal(asked(chooseStart(CATALOG, { thinking: "ultra" })).kind, "thinking", "checked against Claude's default model");
   assert.equal(asked(chooseStart(CATALOG, { provider: "codex", mode: "plan" })).kind, "mode");
@@ -158,7 +158,7 @@ test("chooseStart: the site's defaults apply where they fit, and never stop a ch
   const claude = chooseStart(CATALOG, {}, defaults).choice;
   assert.deepEqual([claude.provider.id, claude.thinking, claude.mode], ["claude", "max", "bypassPermissions"]);
   const codex = chooseStart(CATALOG, { model: "gpt-6.1-sol" }, defaults).choice;
-  assert.deepEqual([codex.provider.id, codex.thinking, codex.mode], ["codex", "max", undefined], "a Claude mode is left out of a Codex chat");
+  assert.deepEqual([codex.provider.id, codex.thinking, codex.mode], ["codex", "max", "auto-review"], "a Claude mode is left out of a Codex chat, which gets its own guarded default");
   const haiku = chooseStart(CATALOG, { model: "Haiku 4.5" }, defaults).choice;
   assert.deepEqual([haiku.model.id, haiku.thinking], ["claude-haiku-4-5", undefined]);
   const user = chooseStart(CATALOG, { model: "Opus 5", thinking: "off", mode: "plan" }, defaults).choice;
@@ -176,7 +176,7 @@ test("runtimeOf names what Paseo reports on the created agent", () => {
   const plain = runtimeOf(chooseStart(CATALOG).choice, { provider: "claude", model: null, currentModeId: "default" });
   assert.equal(plain.text, "Claude, its default model, mode Always Ask");
   assert.deepEqual(plain.data, { provider: "claude", model: null, thinking: null, mode: "default" });
-  assert.equal(runtimeOf(chooseStart(CATALOG, { model: "Opus 5.5", thinking: "xhigh" }).choice, {}).text, "Claude, Opus 5.5, thinking Extra High");
+  assert.equal(runtimeOf(chooseStart(CATALOG, { model: "Opus 5.5", thinking: "xhigh" }).choice, {}).text, "Claude, Opus 5.5, thinking Extra High, mode Auto mode");
 });
 
 test("modelsText and modelsData: models with their levels, the defaults marked, and what is out of reach", () => {
@@ -250,6 +250,7 @@ test("startChatOn starts a Codex chat on the model asked for, with the defaults 
     initialPrompt: "Reply OK.",
     model: "gpt-6.1-sol",
     thinkingOptionId: "max",
+    modeId: "auto-review",
     labels: { source: "god-mode" },
   });
   assert.match(result.text, /^Started a new chat \[id [0-9a-f-]+\] in god-mode-models \(Codex, GPT-6\.1-Sol, thinking max, mode Auto-review\); the task arrived\. Do not start it again\./);
@@ -264,6 +265,93 @@ test("startChatOn: a model Paseo does not offer starts nothing", async () => {
   const result = await startChatOn(client, { project: "god-mode-models", prompt: "Reply OK.", provider: "claude", model: "gpt-6.1-sol" });
   assert.equal(result.data.needs_clarification.kind, "model");
   assert.match(result.text, /No model matches "gpt-6\.1-sol"/);
+  assert.equal(client.calls.filter((c) => c[0] === "create").length, 0);
+});
+
+// ---- Modes without permission prompts ask first --------------------------------------------------
+
+const runtime = (provider, modes, extra = {}) => catalogEntry({ provider, label: provider, status: "ready", enabled: true, modes, ...extra }, { models: [], error: null }, { modes });
+
+test("modeGuard: a mode keeps asking only where Paseo marks it so; anything else is unattended or unknown", () => {
+  // The catalog above has no marks (Paseo 0.12): the built-in runtimes' own definitions give them.
+  assert.equal(modeGuard(CLAUDE, "auto"), "guarded");
+  assert.equal(modeGuard(CLAUDE, "plan"), "guarded");
+  assert.equal(modeGuard(CLAUDE, "bypassPermissions"), "unattended");
+  assert.equal(modeGuard(CODEX_RUNTIME, "auto-review"), "guarded");
+  assert.equal(modeGuard(CODEX_RUNTIME, "full-access"), "unattended");
+  assert.equal(modeGuard(CLAUDE, undefined), "unknown", "no mode: nothing says it asks");
+  // A custom runtime: only its catalog's marks count.
+  const custom = runtime("my-agent", [
+    { id: "careful", label: "Careful", colorTier: "safe" },
+    { id: "yolo", label: "YOLO", colorTier: "dangerous" },
+    { id: "free", label: "Free", isUnattended: true, colorTier: "moderate" },
+    { id: "mystery", label: "Mystery" },
+  ]);
+  assert.deepEqual(["careful", "yolo", "free", "mystery"].map((id) => modeGuard(custom, id)), ["guarded", "unattended", "unattended", "unknown"]);
+  // A catalog that marks a mode dangerous wins over a guarded built-in definition.
+  assert.equal(modeGuard(runtime("claude", [{ id: "auto", label: "Auto", colorTier: "dangerous" }]), "auto"), "unattended");
+});
+
+test("guardedDefault: the runtime's default where it asks, else a guarded mode that works, never a mode without prompts", () => {
+  assert.equal(guardedDefault(CLAUDE), "auto");
+  assert.equal(guardedDefault(CODEX_RUNTIME), "auto-review");
+  // A default set to bypass in Paseo (its snapshot says so) does not slip through.
+  assert.equal(guardedDefault(runtime("claude", CLAUDE_MODES, { defaultModeId: "bypassPermissions" })), "default", "plan only plans, so the first guarded mode that works: Always Ask");
+  assert.equal(guardedDefault(runtime("omp", [{ id: "full", label: "Full Access" }, { id: "write", label: "Write Approval" }, { id: "ask", label: "Always Ask" }])), "write", "Oh My Pi's own default is full");
+  assert.equal(guardedDefault(runtime("opencode", [{ id: "build", label: "Build" }, { id: "plan", label: "Plan" }])), "build", "OpenCode has no default of its own");
+  assert.equal(guardedDefault(runtime("pi", [])), undefined, "Pi has no modes");
+  const yolo = runtime("my-agent", [{ id: "yolo", label: "YOLO", colorTier: "dangerous" }], { defaultModeId: "yolo" });
+  assert.equal(guardedDefault(yolo), "yolo", "nothing guarded: the runtime's own, and it asks first");
+  assert.equal(chooseStart([yolo]).choice.mode, "yolo");
+});
+
+const SECRET = "test-secret";
+const startAsked = (extra = {}) => ({ project: "god-mode-models", prompt: "Refactor the parser.", mode: "bypassPermissions", secret: SECRET, ...extra });
+
+test("startChatOn: no mode named starts at once in the runtime's guarded mode, one call as before", async () => {
+  const client = fakeClient();
+  const result = await startChatOn(client, { project: "god-mode-models", prompt: "Reply OK.", secret: SECRET });
+  assert.equal(result.data.delivered, true);
+  assert.equal(client.calls.find((c) => c[0] === "create")[1].modeId, "auto", "the mode checked is the mode passed, never left to Paseo");
+});
+
+test("startChatOn: a mode without permission prompts starts nothing without a confirmation for exactly this request", async () => {
+  const client = fakeClient();
+  const asked = await startChatOn(client, startAsked());
+  assert.equal(client.calls.filter((c) => c[0] === "create").length, 0, "nothing starts unconfirmed");
+  assert.deepEqual([asked.data.outcome, asked.data.delivered, asked.data.mode], ["needs_confirmation", false, "bypassPermissions"]);
+  assert.match(asked.data.confirm_text, /in mode Bypass: the agent then runs commands and edits files without asking\. The task: "Refactor the parser\."\. Start it\?$/);
+  assert.match(asked.text, /\[confirmation [^\]]+\]/);
+  const token = asked.data.confirmation;
+
+  // The token covers every part of the request: each change starts nothing and asks again.
+  for (const [what, change] of [
+    ["prompt", { prompt: "Delete the repository." }],
+    ["model", { model: "Opus 5" }],
+    ["thinking", { thinking: "max" }],
+    ["mode", { mode: "full-access", model: "GPT-6.1-Sol" }],
+    ["runtime", { provider: "codex", mode: "full-access" }],
+    ["project", { project: "other-project" }],
+    ["Mac", { secret: `${SECRET}\nhost:another-mac` }],
+  ]) {
+    const other = fakeClient();
+    other.listProjects = async () => ({ projects: [PROJECT, { projectDisplayName: "other-project", projectRootPath: "/Users/r/sandbox/other-project" }] });
+    const result = await startChatOn(other, startAsked({ ...change, confirmation: token }));
+    assert.equal(other.calls.filter((c) => c[0] === "create").length, 0, `a changed ${what} starts nothing`);
+    assert.match(result.text, /^That confirmation was for another request\. Not started yet/, what);
+  }
+  const later = await startChatOn(fakeClient(), startAsked({ confirmation: token, now: Date.now() + 3 * 60_000 }));
+  assert.match(later.text, /^That confirmation expired\./);
+
+  const started = await startChatOn(client, startAsked({ confirmation: token }));
+  assert.equal(started.data.delivered, true);
+  assert.equal(client.calls.find((c) => c[0] === "create")[1].modeId, "bypassPermissions");
+});
+
+test("startChatOn: a default God Mode is given that turns prompts off asks first too", async () => {
+  const client = fakeClient();
+  const result = await startChatOn(client, { project: "god-mode-models", prompt: "Reply OK.", defaults: { mode: "bypassPermissions" }, secret: SECRET });
+  assert.equal(result.data.outcome, "needs_confirmation");
   assert.equal(client.calls.filter((c) => c[0] === "create").length, 0);
 });
 
