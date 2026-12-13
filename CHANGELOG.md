@@ -6,6 +6,50 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.6.0] - 2026-12-13
+
+A second way to the address, Tailscale Funnel, and a safer sign-in.
+
+### Added
+
+- **Tailscale as the address.** Without a domain in Cloudflare, **Address → Tailscale → Connect**
+  publishes God Mode with Tailscale Funnel at a name in your tailnet, `https://<name>.<tailnet>.ts.net`;
+  a free Tailscale account is enough. With Tailscale installed here, God Mode uses it and installs
+  nothing; the name is this machine's. Without one, the screen says how God Mode would install its own
+  and does so only on **Install** (Homebrew's open-source `tailscale` on a Mac, Tailscale's static
+  build on Linux); God Mode then runs that `tailscaled` in userspace mode, without a VPN and without
+  root, as the machine `god-mode`, and opens Tailscale's sign-in page. The funnel takes port 443, or
+  8443 or 10000 when you already serve something on 443, and never touches a port you use for something
+  else. The first time, Tailscale opens a page where the tailnet's admin allows Funnel. The screen says
+  when the address stops working and why, **Turn on** asks for it again, and **Disconnect** turns off
+  God Mode's funnel only, and signs God Mode's own Tailscale out. You pick Cloudflare or Tailscale; one
+  address at a time.
+- **A listing for the Paseo plugin registry:** `OVERVIEW.md` for the listing page, and the banner and
+  screenshots of God Mode's screen in the manifest's `media`.
+
+### Changed
+
+- **Installing `cloudflared` asks first.** When it is missing, **Cloudflare → Connect** says how God
+  Mode would install it (Homebrew's formula, or Cloudflare's latest release build from
+  github.com/cloudflare/cloudflared) and installs it only on **Install**; **Cancel** installs nothing.
+
+### Security
+
+- **A sign-in page answers only the browser that opened it.** Until now, anyone holding a sign-in
+  page's id could send it again after the user had signed in on it and receive the way back to the
+  assistant, authorization code included: a page someone else opened, with the user's code typed
+  into it, gave them a connection. The page is now tied to its browser by a cookie; a code or Allow
+  from any other browser is refused and the page is not shown there again; a form sent from another
+  site is refused outright (as the browser says in `Sec-Fetch-Site`; the `Origin: null` that God Mode's
+  own no-referrer pages make their forms send is not taken for another site); and a page sent again
+  from another browser gets nothing back.
+- **Wrong codes close their page, not the code.** Five wrong tries close that sign-in page; someone
+  else's tries no longer lock the code on God Mode's screen.
+- **Limits against floods:** at most 100 sign-in pages open at once, an S256 challenge and a state
+  under 4 KB per page, ten callbacks per registration, and 50 registrations nobody signed in with,
+  the oldest going first. Before, a flood of registrations could grow the saved state until it no
+  longer saved.
+
 ## [1.5.0] - 2026-12-12
 
 ### Added
