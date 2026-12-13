@@ -1,9 +1,9 @@
 // The HTTP side of the gateway: OAuth discovery and endpoints, the link Connect opens, the sign-in page,
 // and /mcp, where a signed-in assistant's JSON-RPC goes to the core. It listens on 127.0.0.1 only; the
 // tunnel brings the public address here.
-import { createHash } from "node:crypto";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { type Assistant, BROWSER_TTL_MS, type OAuth, SCOPE } from "./oauth.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { type Assistant, BROWSER_TTL_MS, type OAuth, PAGE_TTL_MS, SCOPE } from "./oauth.ts";
 
 export interface GatewayDeps {
   oauth: OAuth;
@@ -18,6 +18,9 @@ export interface GatewayDeps {
 const MAX_BODY = 1_000_000;
 /** The cookie of a browser that the link from Connect signed in. */
 const COOKIE = "__Host-gm_signin";
+/** The cookie that ties a sign-in page to the browser that opened it. */
+const BROWSER_COOKIE = "__Host-gm_browser";
+const BROWSER_ID = /^[A-Za-z0-9_-]{43}$/;
 
 /** Where the link from Connect sends the browser: Claude's dialog with God Mode filled in, ChatGPT's plugins. */
 export function assistantPage(assistant: Assistant, address: string): string {
@@ -26,15 +29,28 @@ export function assistantPage(assistant: Assistant, address: string): string {
   return `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encodeURIComponent("God Mode")}&connectorUrl=${encodeURIComponent(address)}`;
 }
 
-function readCookie(req: IncomingMessage): string | undefined {
+function readCookie(req: IncomingMessage, wanted: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [name, ...value] = part.trim().split("=");
-    if (name === COOKIE) return value.join("=") || undefined;
+    if (name === wanted) return value.join("=") || undefined;
   }
   return undefined;
 }
 
-const cookie = (value: string, maxAge: number) => `${COOKIE}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
+const cookie = (name: string, value: string, maxAge: number) => `${name}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
+
+/**
+ * Whether a sign-in form comes from God Mode's own page. A browser says where a form was sent from in
+ * Sec-Fetch-Site and Origin; a form from another site is refused. God Mode's pages are served with
+ * Referrer-Policy: no-referrer, so their own forms send Origin: null; that, like a client that sends
+ * neither header, says nothing either way. The page still answers only the browser that opened it.
+ */
+export function fromOwnPage(headers: IncomingHttpHeaders, issuer: string): boolean {
+  const site = headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin") return false;
+  const origin = headers.origin;
+  return origin === undefined || origin === "null" || origin === new URL(issuer).origin;
+}
 
 /**
  * The pages' one script: a sign-in button sends its form once and says so. A second press while the
@@ -68,8 +84,9 @@ function json(res: ServerResponse, status: number, body: unknown, headers: Recor
   res.end(JSON.stringify(body));
 }
 
-function html(res: ServerResponse, status: number, body: string) {
+function html(res: ServerResponse, status: number, body: string, headers: Record<string, string> = {}) {
   res.writeHead(status, {
+    ...headers,
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
@@ -170,22 +187,31 @@ export function createGatewayServer(deps: GatewayDeps, port: number): Server {
       deps.note?.(`a browser signed in from Paseo to connect ${opened.assistant}`);
       res.writeHead(302, {
         Location: assistantPage(opened.assistant, `${base()}/mcp`),
-        "Set-Cookie": cookie(opened.session, BROWSER_TTL_MS / 1000),
+        "Set-Cookie": cookie(COOKIE, opened.session, BROWSER_TTL_MS / 1000),
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
       });
       return res.end();
     }
     if (path === "/authorize" && req.method === "GET") {
-      const opened = deps.oauth.openPage(Object.fromEntries(url.searchParams));
+      // The page answers only this browser: its id lives in a cookie, kept for as long as a page lasts.
+      const known = readCookie(req, BROWSER_COOKIE);
+      const browser = known && BROWSER_ID.test(known) ? known : randomBytes(32).toString("base64url");
+      const opened = deps.oauth.openPage(Object.fromEntries(url.searchParams), browser);
       if ("error" in opened) return html(res, 400, messagePage("Cannot sign in", opened.error));
-      if (deps.oauth.signedIn(readCookie(req))) return html(res, 200, allowPage(opened.pageId, opened.assistant, opened.host));
+      const tie = { "Set-Cookie": cookie(BROWSER_COOKIE, browser, PAGE_TTL_MS / 1000) };
+      if (deps.oauth.signedIn(readCookie(req, COOKIE))) return html(res, 200, allowPage(opened.pageId, opened.assistant, opened.host), tie);
       deps.oauth.wantCode();
-      return html(res, 200, signInPage(opened.pageId, opened.assistant, opened.host));
+      return html(res, 200, signInPage(opened.pageId, opened.assistant, opened.host), tie);
     }
     if (path === "/authorize" && req.method === "POST") {
+      if (!fromOwnPage(req.headers, base())) {
+        deps.note?.("a sign-in form sent from another site was refused");
+        return html(res, 403, messagePage("Cannot sign in", "This sign-in did not come from God Mode's own page. Start connecting again from Claude or ChatGPT."));
+      }
       const form = Object.fromEntries(new URLSearchParams(await readBody(req)));
-      const repeat = deps.oauth.repeat(form.page ?? "");
+      const browser = readCookie(req, BROWSER_COOKIE);
+      const repeat = deps.oauth.repeat(form.page ?? "", browser);
       if (repeat && "redirect" in repeat) {
         deps.note?.("a page approved a moment ago was sent again: on to the assistant again");
         res.writeHead(302, { Location: repeat.redirect, "Cache-Control": "no-store" });
@@ -196,15 +222,17 @@ export function createGatewayServer(deps: GatewayDeps, port: number): Server {
         return html(res, 200, messagePage("Connected", `${repeat.connected} is connected to God Mode. You can close this tab.`));
       }
       const allow = form.allow === "1";
-      const result = allow ? deps.oauth.approve(form.page ?? "", readCookie(req), base()) : deps.oauth.submitCode(form.page ?? "", form.code ?? "", base());
+      const result = allow
+        ? deps.oauth.approve(form.page ?? "", readCookie(req, COOKIE), base(), browser)
+        : deps.oauth.submitCode(form.page ?? "", form.code ?? "", base(), browser);
       if ("redirect" in result) {
         deps.note?.(allow ? "signed in a connection with Allow" : "signed in a connection with a code");
         // The browser's sign-in is spent by Allow; the cookie goes with it.
-        res.writeHead(302, { Location: result.redirect, "Cache-Control": "no-store", ...(allow ? { "Set-Cookie": cookie("", 0) } : {}) });
+        res.writeHead(302, { Location: result.redirect, "Cache-Control": "no-store", ...(allow ? { "Set-Cookie": cookie(COOKIE, "", 0) } : {}) });
         return res.end();
       }
-      deps.note?.(allow ? "an Allow without a sign-in from Paseo was refused" : "a sign-in code was refused");
-      const info = deps.oauth.pageInfo(form.page ?? "");
+      deps.note?.(allow ? "an Allow was refused" : "a sign-in code was refused");
+      const info = deps.oauth.pageInfo(form.page ?? "", browser);
       if (result.again && info) {
         deps.oauth.wantCode();
         return html(res, 401, signInPage(form.page as string, info.assistant, info.host, result.error));

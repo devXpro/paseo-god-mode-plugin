@@ -78,7 +78,12 @@ export class Gateway {
       const dir = dataDir();
       const state = await readJson<OAuthState>(join(dir, "oauth.json"), emptyState());
       const secret = await readSecret(dir);
-      this.publicUrl = process.env.GOD_MODE_PUBLIC_URL ?? (await readJson<{ url?: string } | null>(join(dir, "tunnel.json"), null))?.url ?? null;
+      // The address from Cloudflare's tunnel or from Tailscale's funnel, whichever the user set up.
+      this.publicUrl =
+        process.env.GOD_MODE_PUBLIC_URL ??
+        (await readJson<{ url?: string } | null>(join(dir, "tunnel.json"), null))?.url ??
+        (await readJson<{ url?: string } | null>(join(dir, "tailscale.json"), null))?.url ??
+        null;
       const oauth = new OAuth(state, (next) => this.persist(join(dir, "oauth.json"), next));
       const log = createCallLog(join(dir, "calls.jsonl"));
       const config = readConfig({ daemon: localDaemon({ secret }) });

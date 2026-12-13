@@ -1,11 +1,29 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { ACCESS_TTL_MS, BROWSER_TTL_MS, MAX_NAME, MAX_TRIES, OAuth, type OAuthState, REFRESH_TTL_MS, SIGN_IN_TTL_MS, assistantFor, emptyState } from "./oauth.ts";
+import {
+  ACCESS_TTL_MS,
+  BROWSER_TTL_MS,
+  MAX_CALLBACKS,
+  MAX_NAME,
+  MAX_PAGES,
+  MAX_TRIES,
+  MAX_UNUSED_CLIENTS,
+  OAuth,
+  type OAuthState,
+  PAGE_TTL_MS,
+  REFRESH_TTL_MS,
+  SIGN_IN_TTL_MS,
+  assistantFor,
+  emptyState,
+} from "./oauth.ts";
 
 const ISSUER = "https://gm.example.com";
 const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
 const CHATGPT = "https://chatgpt.com/connector_platform_oauth_redirect";
+/** The secret in the cookie of the user's browser, and of somebody else's. */
+const BROWSER = "the-users-browser";
+const OTHER = "somebody-elses-browser";
 
 function setup() {
   let now = Date.parse("2026-11-16T12:00:00Z");
@@ -23,10 +41,10 @@ const pkce = () => {
 /** The sign-in page, the code and the token exchange for a registered client, as an assistant walks them. */
 function signIn(oauth: OAuth, clientId: string, redirect: string, secret?: string) {
   const { verifier, challenge } = pkce();
-  const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state: "s1" });
+  const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state: "s1" }, BROWSER);
   assert.ok("pageId" in page);
   const { code } = oauth.newCode();
-  const signed = oauth.submitCode(page.pageId, code, ISSUER);
+  const signed = oauth.submitCode(page.pageId, code, ISSUER, BROWSER);
   assert.ok("redirect" in signed);
   const grant = new URL(signed.redirect).searchParams.get("code") as string;
   const reply = oauth.token({ grant_type: "authorization_code", code: grant, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, ...(secret ? { client_secret: secret } : {}) });
@@ -86,45 +104,49 @@ test("registration takes only Claude's or ChatGPT's callbacks, and a secret only
 test("the sign-in page needs a registered client, its own callback and an S256 challenge", () => {
   const { oauth } = setup();
   const clientId = oauth.register({ redirect_uris: [CLAUDE] }).body.client_id as string;
-  const base = { response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: "x", code_challenge_method: "S256" };
-  assert.ok("error" in oauth.openPage({ ...base, client_id: "gm_nobody" }));
-  assert.ok("error" in oauth.openPage({ ...base, redirect_uri: CHATGPT }));
-  assert.ok("error" in oauth.openPage({ ...base, code_challenge_method: "plain" }));
-  assert.ok("error" in oauth.openPage({ ...base, code_challenge: undefined }));
-  const page = oauth.openPage(base);
+  const base = { response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: pkce().challenge, code_challenge_method: "S256" };
+  assert.ok("error" in oauth.openPage({ ...base, client_id: "gm_nobody" }, BROWSER));
+  assert.ok("error" in oauth.openPage({ ...base, redirect_uri: CHATGPT }, BROWSER));
+  assert.ok("error" in oauth.openPage({ ...base, code_challenge_method: "plain" }, BROWSER));
+  assert.ok("error" in oauth.openPage({ ...base, code_challenge: undefined }, BROWSER));
+  assert.ok("error" in oauth.openPage({ ...base, code_challenge: "x".repeat(7000) }, BROWSER), "an S256 challenge is 43 characters");
+  assert.ok("error" in oauth.openPage({ ...base, state: "s".repeat(5000) }, BROWSER), "a state of kilobytes is refused");
+  const page = oauth.openPage(base, BROWSER);
   assert.ok("pageId" in page && page.assistant === "Claude" && page.host === "claude.ai");
 });
 
-test("the code from Paseo signs in once; wrong codes run out, and an old or missing code never works", () => {
+test("the code from Paseo signs in once; wrong codes close their page, not the code; an old or missing code never works", () => {
   const { oauth, advance } = setup();
   const clientId = oauth.register({ redirect_uris: [CLAUDE] }).body.client_id as string;
-  const open = () => {
-    const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: "c" });
+  const { challenge } = pkce();
+  const open = (browser = BROWSER) => {
+    const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: challenge }, browser);
     assert.ok("pageId" in page);
     return page.pageId;
   };
-  const noCode = oauth.submitCode(open(), "12345678", ISSUER);
+  const noCode = oauth.submitCode(open(), "12345678", ISSUER, BROWSER);
   assert.ok("error" in noCode && /Press Connect/.test(noCode.error), "nothing works before the user asks for a code");
   const { code } = oauth.newCode();
-  const page = open();
+  const stranger = open(OTHER);
   for (let i = 1; i < MAX_TRIES; i += 1) {
-    const wrong = oauth.submitCode(page, "00000000", ISSUER);
+    const wrong = oauth.submitCode(stranger, "00000000", ISSUER, OTHER);
     assert.ok("error" in wrong && wrong.again);
   }
-  const last = oauth.submitCode(page, "00000000", ISSUER);
-  assert.ok("error" in last);
-  assert.ok("error" in oauth.submitCode(page, code, ISSUER), "after the last wrong try even the right code is refused");
+  const last = oauth.submitCode(stranger, "00000000", ISSUER, OTHER);
+  assert.ok("error" in last && !last.again && /Too many wrong codes/.test(last.error), "the last wrong try closes the page");
+  assert.ok("error" in oauth.submitCode(stranger, code, ISSUER, OTHER), "after that even the right code is refused there");
+  assert.ok("redirect" in oauth.submitCode(open(), code, ISSUER, BROWSER), "a stranger's wrong codes do not lock the user out");
   const fresh = oauth.newCode();
   advance(SIGN_IN_TTL_MS + 1);
-  assert.ok("error" in oauth.submitCode(open(), fresh.code, ISSUER), "a code is good for five minutes");
+  assert.ok("error" in oauth.submitCode(open(), fresh.code, ISSUER, BROWSER), "a code is good for five minutes");
   const good = oauth.newCode();
-  const signed = oauth.submitCode(open(), ` ${good.code.slice(0, 4)} ${good.code.slice(4)} `, ISSUER);
+  const signed = oauth.submitCode(open(), ` ${good.code.slice(0, 4)} ${good.code.slice(4)} `, ISSUER, BROWSER);
   assert.ok("redirect" in signed, "spaces in the typed code do not matter");
   const back = new URL(signed.redirect);
   assert.equal(`${back.origin}${back.pathname}`, CLAUDE);
   assert.equal(back.searchParams.get("iss"), ISSUER);
   assert.ok(back.searchParams.get("code"));
-  assert.ok("error" in oauth.submitCode(open(), good.code, ISSUER), "and only once");
+  assert.ok("error" in oauth.submitCode(open(), good.code, ISSUER, BROWSER), "and only once");
 });
 
 test("the code exchange checks the client, its secret and PKCE, and opens a connection", () => {
@@ -138,9 +160,9 @@ test("the code exchange checks the client, its secret and PKCE, and opens a conn
   // A confidential client must bring its secret; PKCE has to match whatever the client is.
   const registered = oauth.register({ redirect_uris: [CHATGPT], token_endpoint_auth_method: "client_secret_post" });
   const { verifier, challenge } = pkce();
-  const page = oauth.openPage({ response_type: "code", client_id: registered.body.client_id as string, redirect_uri: CHATGPT, code_challenge: challenge });
+  const page = oauth.openPage({ response_type: "code", client_id: registered.body.client_id as string, redirect_uri: CHATGPT, code_challenge: challenge }, BROWSER);
   assert.ok("pageId" in page);
-  const signed = oauth.submitCode(page.pageId, oauth.newCode().code, ISSUER);
+  const signed = oauth.submitCode(page.pageId, oauth.newCode().code, ISSUER, BROWSER);
   assert.ok("redirect" in signed);
   const grant = new URL(signed.redirect).searchParams.get("code") as string;
   const form = { grant_type: "authorization_code", code: grant, client_id: registered.body.client_id as string, code_verifier: verifier };
@@ -205,7 +227,7 @@ test("a link from Connect signs one browser in, and its Allow approves one conne
   const clientId = oauth.register({ redirect_uris: [CLAUDE] }).body.client_id as string;
   const { verifier, challenge } = pkce();
   const open = () => {
-    const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: challenge, state: "s9" });
+    const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: challenge, state: "s9" }, BROWSER);
     assert.ok("pageId" in page);
     return page.pageId;
   };
@@ -217,9 +239,9 @@ test("a link from Connect signs one browser in, and its Allow approves one conne
   assert.ok(oauth.signedIn(opened.session));
   assert.equal(oauth.signedIn(undefined), false);
   assert.equal(oauth.signedIn("forged"), false);
-  assert.ok("error" in oauth.approve(open(), undefined, ISSUER), "Allow without the sign-in does nothing");
+  assert.ok("error" in oauth.approve(open(), undefined, ISSUER, BROWSER), "Allow without the sign-in does nothing");
 
-  const approved = oauth.approve(open(), opened.session, ISSUER);
+  const approved = oauth.approve(open(), opened.session, ISSUER, BROWSER);
   assert.ok("redirect" in approved);
   const back = new URL(approved.redirect);
   assert.deepEqual([`${back.origin}${back.pathname}`, back.searchParams.get("state"), back.searchParams.get("iss")], [CLAUDE, "s9", ISSUER]);
@@ -228,7 +250,7 @@ test("a link from Connect signs one browser in, and its Allow approves one conne
   assert.deepEqual(oauth.connections().map((c) => c.name), ["Claude"]);
 
   assert.equal(oauth.signedIn(opened.session), false, "Allow spends the sign-in");
-  const second = oauth.approve(open(), opened.session, ISSUER);
+  const second = oauth.approve(open(), opened.session, ISSUER, BROWSER);
   assert.ok("error" in second && second.again, "another connection needs another Connect, or the code");
 
   const late = oauth.newLink("ChatGPT");
@@ -237,7 +259,7 @@ test("a link from Connect signs one browser in, and its Allow approves one conne
   const idle = oauth.openLink(oauth.newLink("ChatGPT").token);
   assert.ok(idle);
   advance(BROWSER_TTL_MS + 1);
-  assert.ok("error" in oauth.approve(open(), idle.session, ISSUER), "and the browser it signed in for ten more");
+  assert.ok("error" in oauth.approve(open(), idle.session, ISSUER, BROWSER), "and the browser it signed in for ten more");
 });
 
 test("connections are named Claude, Claude 2…; a rename stays through a reconnect, which replaces the old sign-in", () => {
@@ -343,16 +365,66 @@ test("a page approved a moment ago and sent again goes the same way back, then r
   const { oauth, advance } = setup();
   const clientId = oauth.register({ redirect_uris: [CHATGPT] }).body.client_id as string;
   const { verifier, challenge } = pkce();
-  const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CHATGPT, code_challenge: challenge });
+  const page = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CHATGPT, code_challenge: challenge }, BROWSER);
   assert.ok("pageId" in page);
-  assert.equal(oauth.repeat(page.pageId), null, "nothing to repeat before an approval");
-  const signed = oauth.submitCode(page.pageId, oauth.newCode().code, ISSUER);
+  assert.equal(oauth.repeat(page.pageId, BROWSER), null, "nothing to repeat before an approval");
+  const signed = oauth.submitCode(page.pageId, oauth.newCode().code, ISSUER, BROWSER);
   assert.ok("redirect" in signed);
-  assert.deepEqual(oauth.repeat(page.pageId), { redirect: signed.redirect });
+  assert.deepEqual(oauth.repeat(page.pageId, BROWSER), { redirect: signed.redirect });
+  assert.equal(oauth.repeat(page.pageId, OTHER), null, "never for another browser: the way back carries the code");
+  assert.equal(oauth.repeat(page.pageId, undefined), null);
   const grant = new URL(signed.redirect).searchParams.get("code") as string;
   assert.equal(oauth.token({ grant_type: "authorization_code", code: grant, client_id: clientId, code_verifier: verifier }).status, 200);
-  assert.deepEqual(oauth.repeat(page.pageId), { connected: "ChatGPT" });
+  assert.deepEqual(oauth.repeat(page.pageId, BROWSER), { connected: "ChatGPT" });
   advance(5 * 60_000 + 1);
   oauth.newLink("ChatGPT");
-  assert.equal(oauth.repeat(page.pageId), null, "only for five minutes");
+  assert.equal(oauth.repeat(page.pageId, BROWSER), null, "only for five minutes");
+});
+
+test("a sign-in page answers only the browser that opened it, with a code or with Allow", () => {
+  const { oauth } = setup();
+  const clientId = oauth.register({ redirect_uris: [CLAUDE] }).body.client_id as string;
+  // Somebody else opens a page with their own PKCE, then gets it in front of the user.
+  const theirs = oauth.openPage({ response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: pkce().challenge }, OTHER);
+  assert.ok("pageId" in theirs);
+  const { code } = oauth.newCode();
+  const typed = oauth.submitCode(theirs.pageId, code, ISSUER, BROWSER);
+  assert.ok("error" in typed && !typed.again && /another browser/.test(typed.error), "the user's right code does nothing there");
+  assert.equal(oauth.pageInfo(theirs.pageId, BROWSER), null, "and the page is not shown again with a code field");
+  assert.ok("error" in oauth.submitCode(theirs.pageId, code, ISSUER, undefined), "a browser without the cookie is another browser");
+  const opened = oauth.openLink(oauth.newLink("Claude").token);
+  assert.ok(opened);
+  assert.ok("error" in oauth.approve(theirs.pageId, opened.session, ISSUER, BROWSER), "nor does the user's Allow");
+  assert.ok(oauth.signedIn(opened.session), "and the refused Allow does not spend the user's sign-in");
+  assert.ok(oauth.pageInfo(theirs.pageId, OTHER), "the page still belongs to the browser that opened it");
+  assert.ok("redirect" in oauth.submitCode(theirs.pageId, code, ISSUER, OTHER), "where only the code would sign in");
+});
+
+test("sign-in pages are capped: past the cap a new one waits for old ones to expire", () => {
+  const { oauth, advance } = setup();
+  const clientId = oauth.register({ redirect_uris: [CLAUDE] }).body.client_id as string;
+  const query = { response_type: "code", client_id: clientId, redirect_uri: CLAUDE, code_challenge: pkce().challenge };
+  for (let i = 0; i < MAX_PAGES; i += 1) assert.ok("pageId" in oauth.openPage(query, OTHER));
+  const full = oauth.openPage(query, BROWSER);
+  assert.ok("error" in full && /Too many sign-ins/.test(full.error));
+  advance(PAGE_TTL_MS + 1);
+  assert.ok("pageId" in oauth.openPage(query, BROWSER), "expired pages make room");
+});
+
+test("a registration names at most a few callbacks, and unused registrations are capped, oldest first", () => {
+  const { oauth, state, advance } = setup();
+  const many = Array.from({ length: MAX_CALLBACKS + 1 }, (_, i) => `https://chatgpt.com/connector/oauth/c${i}`);
+  assert.equal(oauth.register({ redirect_uris: many }).status, 400);
+  assert.equal(oauth.register({ redirect_uris: many.slice(0, MAX_CALLBACKS) }).status, 201);
+  const kept = connect(oauth, CLAUDE);
+  advance(1000);
+  const first = oauth.register({ redirect_uris: [CLAUDE] }).body.client_id as string;
+  for (let i = 0; i < MAX_UNUSED_CLIENTS + 20; i += 1) {
+    advance(1000);
+    oauth.register({ redirect_uris: [CHATGPT] });
+  }
+  const unused = Object.entries(state.clients).filter(([id]) => id !== kept.clientId);
+  assert.equal(unused.length, MAX_UNUSED_CLIENTS, "a flood of registrations keeps the state small");
+  assert.equal(state.clients[first], undefined, "the oldest unused registration went first");
+  assert.ok(state.clients[kept.clientId], "a registration that signed in is never dropped for the cap");
 });

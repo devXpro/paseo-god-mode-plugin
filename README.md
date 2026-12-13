@@ -38,19 +38,24 @@ The same works in ChatGPT, typed or in its voice mode.
 You need:
 - a Mac, a Windows PC or a Linux server running **Paseo 0.15.4** or newer, awake and online while you
   use God Mode (on Linux everything but the voice buttons);
-- a domain in your own **Cloudflare** account (the free plan is enough): God Mode puts its address
-  there, for example `gm.example.com`;
+- an address for God Mode, one of two: a domain in your own **Cloudflare** account (the free plan is
+  enough), for example `gm.example.com`; or a free **Tailscale** account, with no domain at all: God
+  Mode publishes `https://<machine>.<tailnet>.ts.net` with Tailscale Funnel, through the Tailscale
+  installed here or, after asking, one of its own;
 - **Claude** (custom connectors; voice mode in the phone app), **ChatGPT** Plus or Pro (custom MCP
   servers on chatgpt.com), or both;
-- Node.js with npm, which Paseo uses to install God Mode from GitHub. Homebrew is optional: with it
-  God Mode installs `cloudflared` through `brew`, without it from Cloudflare's own release.
+- Node.js with npm, which Paseo uses to install God Mode from GitHub. God Mode asks before it
+  installs anything: `cloudflared` for Cloudflare (through `brew`, or without it from Cloudflare's own
+  release), and on a Mac without the Tailscale app, its own Tailscale through `brew`.
 
 1. **Install.** In Paseo open **Settings → Plugins**, turn plugins on, paste
    `github:devXpro/paseo-god-mode-plugin` into **Plugin source** and press **Install**. Or pin a
    release from a terminal: `paseo plugin add github:devXpro/paseo-god-mode-plugin --ref vX.Y.Z`.
 2. **Open God Mode in the sidebar.** It has three buttons:
-   1. **Address → Connect.** Cloudflare opens: sign in, pick your domain, press **Authorize**. God Mode
-      creates `gm.<your domain>` and keeps the tunnel running.
+   1. **Address → Connect**, on the way you pick. **Cloudflare** opens Cloudflare: sign in, pick your
+      domain, press **Authorize**; God Mode creates `gm.<your domain>` and keeps the tunnel running.
+      **Tailscale** uses your Tailscale or, after asking, installs one of its own, without a VPN; you
+      sign in to Tailscale and, the first time, allow Funnel for your tailnet.
    2. **Claude → Connect.** Claude opens its **Add custom connector** dialog with God Mode filled in:
       **Add**, **Connect**, then **Allow** on God Mode's page.
    3. **ChatGPT → Connect.** chatgpt.com/plugins opens and the address is copied: **Add → Add custom
@@ -60,8 +65,8 @@ You need:
    There is no code to type: the button opened that browser, so God Mode knows it is you. In another
    browser or on another device God Mode's page asks for the code its screen shows. Connect once more
    for every further Claude or ChatGPT account; each account gets a row whose **Edit** renames or
-   disconnects it, and **Address → Edit → Disconnect** frees the address for another domain or
-   Cloudflare account.
+   disconnects it, and **Address → Edit → Disconnect** frees the address for another domain,
+   another Cloudflare account or the other way.
 3. **Ask.** *"What are my agents doing?"* — by voice or in a chat.
 
 `main` is where development happens; releases are the tags.
@@ -72,7 +77,7 @@ You need:
 flowchart LR
     you(["You — voice or chat"]) --> claude["Claude"]
     you --> chatgpt["ChatGPT"]
-    claude -->|MCP over HTTPS,<br/>OAuth| tunnel["Your Cloudflare tunnel<br/>gm.your-domain"]
+    claude -->|MCP over HTTPS,<br/>OAuth| tunnel["Your Cloudflare tunnel<br/>or Tailscale Funnel"]
     chatgpt -->|MCP over HTTPS,<br/>OAuth| tunnel
     tunnel --> gateway["God Mode<br/>in Paseo on your Mac"]
     gateway --> daemon["Paseo daemon"]
@@ -83,8 +88,8 @@ flowchart LR
 
 - **God Mode is the MCP server.** It runs inside Paseo on your Mac and answers Claude and ChatGPT at one
   address.
-- **Your Cloudflare tunnel gives it that address.** `cloudflared` dials out to Cloudflare; no port is
-  opened on your Mac or your router.
+- **Your Cloudflare tunnel or Tailscale Funnel gives it that address.** `cloudflared` or Tailscale
+  dials out; no port is opened on your Mac or your router.
 - **Claude and ChatGPT sign in.** Each registers itself with God Mode, and you approve it once with
   **Allow** in the browser God Mode's Connect opened (in any other browser, with a short code from God
   Mode's screen). Every account is a connection of its own that you can rename or disconnect there.
@@ -121,11 +126,13 @@ Every tool, with its arguments and rules: [docs/tools.md](docs/tools.md).
   get tokens that only work through God Mode and that you can revoke from its screen.
 - **Only Claude and ChatGPT can register**, only with their own callback addresses, and only you can
   sign them in: with **Allow** in a browser God Mode's Connect opened (once, within ten minutes), or
-  with the code on God Mode's screen (once, for five minutes and five tries).
+  with the code on God Mode's screen (once, for five minutes). A sign-in page answers only the browser
+  that opened it, and closes after five wrong codes.
 - **Tokens are kept on the Mac as hashes.** An access token lasts an hour; a refresh token is spent on
   use, and one that comes back signs that connection out.
 - **Cloudflare carries the traffic** and decrypts it at its edge, as every Cloudflare proxy does;
-  Anthropic and OpenAI see what you ask their assistant to read, as with any connector.
+  **Tailscale Funnel** relays it still encrypted, to your Mac. Anthropic and OpenAI see what you ask
+  their assistant to read, as with any connector.
 - **Writes happen only on your command.** Approvals, stops and archiving are read back to you first,
   and plugin actions above low risk run only with a confirmation bound to their exact arguments.
 - **Another Mac you connect gets the same control**, always through this Mac: Paseo keeps its
@@ -136,7 +143,7 @@ What each part protects, and what it does not: [security](docs/security.md).
 
 ## Updates
 
-Update God Mode in Paseo (**Settings → Plugins**). The gateway and the tunnel restart with it, and
+Update God Mode in Paseo (**Settings → Plugins**). The gateway and the address come back with it, and
 Claude and ChatGPT stay connected. When an update changes the tools, start a new chat in Claude or
 ChatGPT: both keep a chat's tool list. More: [operations](docs/operations.md).
 

@@ -17,7 +17,9 @@ const connection = z.object({
 export type ConnectionView = z.output<typeof connection>;
 
 const setup = z.object({
-  step: z.enum(["idle", "installing", "signing-in", "creating", "done", "failed"]),
+  step: z.enum(["idle", "needs-install", "installing", "signing-in", "creating", "done", "failed"]),
+  /** For needs-install: how God Mode would install cloudflared, shown before the user agrees. */
+  installer: z.string().optional(),
   loginUrl: z.string().optional(),
   expiresAt: z.string().optional(),
   url: z.string().optional(),
@@ -34,6 +36,35 @@ const tunnel = z.object({
 });
 export type TunnelView = z.output<typeof tunnel>;
 
+const funnelSetup = z.object({
+  step: z.enum(["idle", "needs-install", "installing", "checking", "signing-in", "approving", "done", "failed"]),
+  /** For needs-install: how God Mode would install a Tailscale of its own, shown before the user agrees. */
+  installer: z.string().optional(),
+  /** For signing-in: Tailscale's sign-in page for God Mode's own Tailscale. */
+  loginUrl: z.string().optional(),
+  /** For approving: Tailscale's page where the tailnet's admin allows Funnel. */
+  approveUrl: z.string().optional(),
+  expiresAt: z.string().optional(),
+  url: z.string().optional(),
+  error: z.string().optional(),
+});
+export type FunnelSetupView = z.output<typeof funnelSetup>;
+
+/** The address through Tailscale Funnel: https://<machine>.<tailnet>.ts.net. */
+const tailscale = z.object({
+  hostname: z.string().nullable(),
+  url: z.string().nullable(),
+  /** Tailscale runs and is signed in. */
+  running: z.boolean(),
+  /** God Mode's funnel is on. */
+  connected: z.boolean(),
+  problem: z.string().nullable(),
+  /** The address runs on God Mode's own Tailscale (the machine god-mode), not on the user's. */
+  own: z.boolean(),
+  setup: funnelSetup,
+});
+export type TailscaleView = z.output<typeof tailscale>;
+
 /** Whether the gateway runs, the public address the assistants use, and who is connected. */
 export const statusRpc = defineRpc({
   name: "god-mode.status",
@@ -48,14 +79,39 @@ export const statusRpc = defineRpc({
     /** A sign-in page in a browser the link from Connect did not open asks for the code: show it. */
     codeWanted: z.boolean(),
     tunnel,
+    tailscale,
   }),
 });
 
-/** The Cloudflare button: installs cloudflared if needed and returns the sign-in link to open. */
+/**
+ * The Cloudflare button: returns the sign-in link to open. Without cloudflared it first answers
+ * needs-install with how it would install it, and installs only when asked again with install: true.
+ */
 export const tunnelSetupRpc = defineRpc({
   name: "god-mode.tunnel.setup",
-  input: z.object({}),
+  input: z.object({ install: z.boolean().optional() }),
   output: setup,
+});
+
+/**
+ * The Tailscale button: turns on God Mode's funnel. Without any Tailscale it first answers needs-install
+ * with how God Mode would install its own, and installs it only when asked again with install: true. A
+ * step that waits for the user answers with its link: signing in, or allowing Funnel.
+ */
+export const tailscaleSetupRpc = defineRpc({
+  name: "god-mode.tailscale.setup",
+  input: z.object({ install: z.boolean().optional() }),
+  output: funnelSetup,
+});
+
+/**
+ * The Tailscale address's Disconnect: turns the funnel off; with God Mode's own Tailscale also signs it out
+ * and deletes it (`own`). `left` says the funnel in the user's Tailscale may still be on.
+ */
+export const tailscaleDisconnectRpc = defineRpc({
+  name: "god-mode.tailscale.disconnect",
+  input: z.object({}),
+  output: z.object({ hostname: z.string().nullable(), left: z.boolean(), own: z.boolean() }),
 });
 
 /** The address's Disconnect: stops the tunnel and forgets it on this Mac; answers the hostname it published. */

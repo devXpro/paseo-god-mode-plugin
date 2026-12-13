@@ -1,8 +1,13 @@
 {
   "id": "god-mode",
   "name": "God Mode",
-  "description": "Talk to Claude or ChatGPT. Every Paseo agent obeys. Voice and chat control of Paseo from Claude and ChatGPT, through your own Cloudflare tunnel, set up from the sidebar.",
+  "description": "Control Paseo from Claude or ChatGPT, by voice or chat, through your own Cloudflare tunnel or Tailscale Funnel.",
   "icon": "assets/icon.png",
+  "media": [
+    "docs/assets/banner.jpg",
+    "docs/assets/screen-address.png",
+    "docs/assets/screen-connected.png"
+  ],
   "requirements": {
     "paseo": ">=0.15.4"
   },

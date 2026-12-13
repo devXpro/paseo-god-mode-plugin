@@ -34,6 +34,13 @@ async function gateway() {
   return { oauth, calls, local, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
 }
 
+/** The cookie a sign-in page ties itself to the browser with, as the browser sends it back. */
+const tie = (r: Response) => {
+  const set = r.headers.get("set-cookie") ?? "";
+  assert.match(set, /^__Host-gm_browser=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/);
+  return set.split(";")[0] as string;
+};
+
 const form = (url: string, fields: Record<string, string>, headers: Record<string, string> = {}) =>
   fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields).toString(), redirect: "manual" });
 
@@ -64,17 +71,18 @@ test("an assistant connects end to end, calls /mcp, refreshes, and a reused refr
     authorize.searchParams.set(k, v);
   }
   r = await fetch(authorize);
+  const browser = tie(r);
   const pageHtml = await r.text();
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("x-frame-options"), "DENY");
   assert.match(pageHtml, /<b>Claude<\/b> \(claude\.ai\) wants to control Paseo on your Mac/);
   const pageId = pageHtml.match(/name="page" value="([^"]+)"/)?.[1] as string;
 
-  r = await form(`${g.local}/authorize`, { page: pageId, code: "12345678" });
+  r = await form(`${g.local}/authorize`, { page: pageId, code: "12345678" }, { cookie: browser });
   assert.equal(r.status, 401, "no code was asked for yet");
   assert.match(await r.text(), /No sign-in code is open/);
   const { code } = g.oauth.newCode();
-  r = await form(`${g.local}/authorize`, { page: pageId, code });
+  r = await form(`${g.local}/authorize`, { page: pageId, code }, { cookie: browser, "sec-fetch-site": "same-origin", origin: PUBLIC });
   assert.equal(r.status, 302);
   const back = new URL(r.headers.get("location") as string);
   assert.deepEqual([back.origin + back.pathname, back.searchParams.get("state"), back.searchParams.get("iss")], [CLAUDE, "xyz", PUBLIC]);
@@ -145,16 +153,17 @@ test("Connect's link signs the browser in and sends it on; there the sign-in pag
   assert.equal(g.oauth.codeWanted(), true, "and from then on Paseo shows the code");
 
   r = await fetch(authorize, { headers: { cookie: `other=1; ${cookie}` } });
+  const browser = tie(r);
   page = await r.text();
   assert.match(page, /<b>Claude<\/b> \(claude\.ai\) wants to control Paseo on your Mac/);
   assert.match(page, /<button type="submit">Allow<\/button>/);
   assert.doesNotMatch(page, /name="code"/);
   const pageId = page.match(/name="page" value="([^"]+)"/)?.[1] as string;
 
-  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" });
-  assert.equal(r.status, 401, "Allow from a browser without the cookie is refused");
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { cookie: browser });
+  assert.equal(r.status, 401, "Allow from a browser without the sign-in cookie is refused");
   assert.match(await r.text(), /sign-in from Paseo ran out/);
-  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { cookie });
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { cookie: `${cookie}; ${browser}` });
   assert.equal(r.status, 302);
   assert.match(r.headers.get("set-cookie") ?? "", /^__Host-gm_signin=; Path=\/; Max-Age=0;/, "the spent sign-in's cookie is cleared");
   assert.equal(g.oauth.codeWanted(), false, "a sign-in puts the code away again");
@@ -179,6 +188,7 @@ test("the button presses once, and a second press of an approved page goes on to
     authorize.searchParams.set(k, v);
   }
   let r = await fetch(authorize);
+  const browser = tie(r);
   const page = await r.text();
   const csp = r.headers.get("content-security-policy") ?? "";
   const script = page.match(/<script>([^<]*)<\/script>/)?.[1] as string;
@@ -188,17 +198,20 @@ test("the button presses once, and a second press of an approved page goes on to
   const pageId = page.match(/name="page" value="([^"]+)"/)?.[1] as string;
 
   const { code } = g.oauth.newCode();
-  r = await form(`${g.local}/authorize`, { page: pageId, code });
+  r = await form(`${g.local}/authorize`, { page: pageId, code }, { cookie: browser });
   const first = r.headers.get("location");
   assert.equal(r.status, 302);
-  r = await form(`${g.local}/authorize`, { page: pageId, code });
+  r = await form(`${g.local}/authorize`, { page: pageId, code }, { cookie: browser });
   assert.equal(r.status, 302, "a second press before the assistant took the code: the same way back");
   assert.equal(r.headers.get("location"), first);
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" });
+  assert.notEqual(r.status, 302, "but never to another browser: the way back carries the code");
+  assert.equal(r.headers.get("location"), null);
 
   const back = new URL(first as string);
   r = await form(`${g.local}/token`, { grant_type: "authorization_code", code: back.searchParams.get("code") as string, redirect_uri: CLAUDE, client_id: client.client_id, code_verifier: verifier });
   assert.equal(r.status, 200);
-  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" });
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { cookie: browser });
   assert.equal(r.status, 200, "once the assistant took it: no error");
   const done = await r.text();
   assert.match(done, /<h1>Connected<\/h1>/);
@@ -207,6 +220,44 @@ test("the button presses once, and a second press of an approved page goes on to
 
   r = await form(`${g.local}/authorize`, { page: "never-was", allow: "1" });
   assert.match(await r.text(), /Cannot sign in/, "a page that never was is still an error");
+});
+
+test("a sign-in form from another site is refused, and a page somebody else opened never signs the user in", async (t) => {
+  const g = await gateway();
+  t.after(g.close);
+  const client = await (await fetch(`${g.local}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [CLAUDE] }) })).json();
+  const authorize = new URL(`${g.local}/authorize`);
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: client.client_id, redirect_uri: CLAUDE, code_challenge: createHash("sha256").update("their verifier").digest("base64url") })) {
+    authorize.searchParams.set(k, v);
+  }
+  // Somebody opens a sign-in page with their own PKCE, then sends the user's browser a form for it.
+  let r = await fetch(authorize);
+  const theirs = tie(r);
+  const pageId = (await r.text()).match(/name="page" value="([^"]+)"/)?.[1] as string;
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { "sec-fetch-site": "cross-site" });
+  assert.equal(r.status, 403, "a browser says the form came from another site");
+  assert.doesNotMatch(await r.text(), /name="code"/, "and no code field shows up on God Mode's own address");
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { origin: "https://evil.example" });
+  assert.equal(r.status, 403);
+  r = await form(`${g.local}/authorize`, { page: pageId, allow: "1" }, { origin: "null", "sec-fetch-site": "cross-site" });
+  assert.equal(r.status, 403, "Origin: null says nothing; Sec-Fetch-Site still names another site");
+  // A browser that sends neither header is still not the one that opened the page.
+  const { code } = g.oauth.newCode();
+  r = await form(`${g.local}/authorize`, { page: pageId, code });
+  assert.equal(r.status, 400);
+  const refused = await r.text();
+  assert.match(refused, /opened in another browser/);
+  assert.doesNotMatch(refused, /name="code"/);
+  // The user's own page in their own browser signs in with the same code; re-sending it from elsewhere gets nothing.
+  r = await fetch(authorize);
+  const mine = tie(r);
+  const myPage = (await r.text()).match(/name="page" value="([^"]+)"/)?.[1] as string;
+  // God Mode's pages are served with Referrer-Policy: no-referrer, so a browser sends their own forms with Origin: null.
+  r = await form(`${g.local}/authorize`, { page: myPage, code }, { cookie: mine, "sec-fetch-site": "same-origin", origin: "null" });
+  assert.equal(r.status, 302, "God Mode's own page signs in, as a browser sends it");
+  r = await form(`${g.local}/authorize`, { page: myPage, allow: "1" }, { cookie: theirs });
+  assert.notEqual(r.status, 302);
+  assert.equal(r.headers.get("location"), null, "the way back with the code stays with the user's browser");
 });
 
 test("a body too large is refused, and an unknown path is a 404", async (t) => {

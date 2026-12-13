@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Tunnel, cloudflaredPaths, configText, releaseAsset, routedHostname } from "./cloudflared.ts";
+import { Tunnel, cloudflaredPaths, configText, installerText, releaseAsset, routedHostname } from "./cloudflared.ts";
 
 test("each system downloads its own cloudflared build, packed only on macOS", () => {
   assert.deepEqual(releaseAsset("darwin", "arm64"), { name: "cloudflared-darwin-arm64.tgz", packed: true });
@@ -60,4 +60,11 @@ test("Disconnect forgets the tunnel on this Mac: its record, config, credentials
   for (const file of ["tunnel.json", "tunnel/config.yml", "tunnel/credentials.json", "tunnel/cloudflared.pid"]) assert.ok(!existsSync(join(dir, file)), file);
   assert.ok(existsSync(join(dir, "tunnel", "cloudflared.log")), "what cloudflared printed stays");
   assert.deepEqual(await tunnel.disconnect(), { hostname: null }, "a second Disconnect has nothing to forget");
+});
+
+test("before installing cloudflared, God Mode says how: Homebrew's formula, or Cloudflare's own build from GitHub", () => {
+  assert.equal(installerText("/opt/homebrew/bin/brew", "darwin", "arm64"), "God Mode needs cloudflared, Cloudflare's tunnel program, and installs it with Homebrew: brew install cloudflared.");
+  assert.match(installerText(null, "darwin", "arm64"), /downloads Cloudflare's latest cloudflared-darwin-arm64\.tgz from github\.com\/cloudflare\/cloudflared into its own folder\.$/);
+  assert.match(installerText(null, "linux", "x64"), /cloudflared-linux-amd64 /);
+  assert.throws(() => installerText(null, "linux", "riscv64"), /no cloudflared build/);
 });

@@ -9,11 +9,14 @@ import { Text, View } from "react-native";
 import {
   type AssistantName,
   type ConnectionView,
+  type TailscaleView,
   type TunnelView,
   connectRpc,
   disconnectRpc,
   renameConnectionRpc,
   statusRpc,
+  tailscaleDisconnectRpc,
+  tailscaleSetupRpc,
   tunnelDisconnectRpc,
   tunnelSetupRpc,
 } from "../shared/contracts.ts";
@@ -38,6 +41,7 @@ const ASSISTANTS: Record<AssistantName, { connect: string; steps: string }> = {
 
 const errorText = (error: unknown) => String((error as Error)?.message ?? error);
 const settingUp = (tunnel?: TunnelView) => tunnel !== undefined && ["installing", "signing-in", "creating"].includes(tunnel.setup.step);
+const funnelBusy = (tailscale?: TailscaleView) => tailscale !== undefined && ["installing", "checking", "signing-in", "approving"].includes(tailscale.setup.step);
 const nameProblem = (name: string) => (!name.trim() ? "Give the connection a name." : name.trim().length > MAX_NAME ? `At most ${MAX_NAME} characters.` : null);
 
 function ago(iso: string): string {
@@ -48,7 +52,7 @@ function ago(iso: string): string {
   return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
 }
 
-/** God Mode's screen: one button for the address on Cloudflare, one each for Claude and ChatGPT. */
+/** God Mode's screen: the address (Cloudflare or Tailscale), then one button each for Claude and ChatGPT. */
 export function HomeScreen({ theme, host }: PluginSurfaceProps) {
   const status = useRpc(statusRpc);
   // While a Connect waits for its sign-in, the screen asks more often, so the new account shows up soon.
@@ -56,11 +60,12 @@ export function HomeScreen({ theme, host }: PluginSurfaceProps) {
   const query = useQuery({
     queryKey: STATUS_KEY,
     queryFn: () => status({}),
-    refetchInterval: (q) => (settingUp(q.state.data?.tunnel) || Date.now() < waitingUntil ? 2000 : 10_000),
+    refetchInterval: (q) => (settingUp(q.state.data?.tunnel) || funnelBusy(q.state.data?.tailscale) || Date.now() < waitingUntil ? 2000 : 10_000),
   });
   const waiting = () => setWaitingUntil(Date.now() + 10 * 60_000);
   const data = query.data;
-  const address = data?.tunnel.url ? `${data.tunnel.url}/mcp` : null;
+  const base = data?.tunnel.url ?? data?.tailscale.url ?? null;
+  const address = base ? `${base}/mcp` : null;
   return (
     <ScrollView contentContainerStyle={{ padding: 20, gap: 22 }}>
       <View style={{ gap: 4 }}>
@@ -77,7 +82,7 @@ export function HomeScreen({ theme, host }: PluginSurfaceProps) {
           <SettingsRow label="God Mode is stopped" error={data.error ?? "Reload the plugin."} />
         </SettingsCard>
       ) : null}
-      <AddressSection tunnel={data?.tunnel} />
+      <AddressSection tunnel={data?.tunnel} tailscale={data?.tailscale} />
       <AssistantSection name="Claude" address={address} connections={data?.connections ?? []} codeWanted={data?.codeWanted ?? false} onWaiting={waiting} />
       <AssistantSection name="ChatGPT" address={address} connections={data?.connections ?? []} codeWanted={data?.codeWanted ?? false} onWaiting={waiting} />
       {MACS_SUPPORTED ? <MacsSection mainId={host.id} /> : null}
@@ -87,19 +92,37 @@ export function HomeScreen({ theme, host }: PluginSurfaceProps) {
   );
 }
 
-function AddressSection({ tunnel }: { tunnel?: TunnelView }) {
+/**
+ * The address Claude and ChatGPT reach this Mac at, one at a time: Cloudflare on the user's own domain,
+ * or Tailscale Funnel on the tailnet's ts.net name. Before either is set up, both offer Connect.
+ */
+function AddressSection({ tunnel, tailscale }: { tunnel?: TunnelView; tailscale?: TailscaleView }) {
+  let body;
+  if (tunnel?.url) body = <CloudflareAddress tunnel={tunnel} />;
+  else if (tailscale?.url) body = <TailscaleAddress tailscale={tailscale} />;
+  else {
+    body = (
+      <>
+        <CloudflareSetup tunnel={tunnel} blocked={funnelBusy(tailscale)} />
+        <TailscaleSetup tailscale={tailscale} blocked={settingUp(tunnel)} />
+      </>
+    );
+  }
+  return (
+    <SettingsSection title="Address">
+      <SettingsCard>{body}</SettingsCard>
+    </SettingsSection>
+  );
+}
+
+const NEW_ADDRESS_SIGNS_OUT = "A different address later signs Claude and ChatGPT out.";
+
+/** The Cloudflare address in use: its state; Edit opens Disconnect. */
+function CloudflareAddress({ tunnel }: { tunnel: TunnelView }) {
   const client = useQueryClient();
   const toast = useToast();
-  const begin = useRpc(tunnelSetupRpc);
   const unplug = useRpc(tunnelDisconnectRpc);
   const [open, setOpen] = useState(false);
-  const start = useMutation({
-    mutationFn: () => begin({}),
-    onSuccess: (setup) => {
-      if (setup.loginUrl) void openExternalUrl(setup.loginUrl);
-      void client.invalidateQueries({ queryKey: STATUS_KEY });
-    },
-  });
   const stop = useMutation({
     mutationFn: () => unplug({}),
     onSuccess: ({ hostname }) => {
@@ -108,36 +131,49 @@ function AddressSection({ tunnel }: { tunnel?: TunnelView }) {
       void client.invalidateQueries({ queryKey: STATUS_KEY });
     },
   });
-  const step = tunnel?.setup.step ?? "idle";
-  let body;
-  if (tunnel?.url) {
-    const host = tunnel.hostname ?? tunnel.url;
-    const state = tunnel.connected ? "Working" : tunnel.running ? "Connecting…" : "Stopped";
-    body = (
-      <>
+  const host = tunnel.hostname ?? tunnel.url ?? "";
+  const state = tunnel.connected ? "Working" : tunnel.running ? "Connecting…" : "Stopped";
+  return (
+    <>
+      <SettingsAction
+        label={`${host} · ${state}`}
+        hint="Claude and ChatGPT reach this Mac here, through Cloudflare."
+        error={tunnel.running ? null : "cloudflared is not running; God Mode starts it again on its own."}
+        actionLabel={open ? "Done" : "Edit"}
+        onPress={() => setOpen(!open)}
+      />
+      {open ? (
         <SettingsAction
-          label={`${host} · ${state}`}
-          hint="Claude and ChatGPT reach this Mac here."
-          error={tunnel.running ? null : "cloudflared is not running; God Mode starts it again on its own."}
-          actionLabel={open ? "Done" : "Edit"}
-          onPress={() => setOpen(!open)}
+          label="Disconnect Cloudflare"
+          hint={`Stops the tunnel and forgets it on this Mac: Claude and ChatGPT cannot reach God Mode until you connect an address again. The tunnel and the ${host} record stay in your Cloudflare account; delete them there if you no longer need them. ${NEW_ADDRESS_SIGNS_OUT}`}
+          actionLabel={stop.isPending ? "Disconnecting…" : "Disconnect"}
+          disabled={stop.isPending}
+          onPress={() => stop.mutate()}
+          error={stop.isError ? errorText(stop.error) : null}
         />
-        {open ? (
-          <SettingsAction
-            label="Disconnect Cloudflare"
-            hint={`Stops the tunnel and forgets it on this Mac: Claude and ChatGPT cannot reach God Mode until you connect an address again. The tunnel and the ${host} record stay in your Cloudflare account; delete them there if you no longer need them. A different address later signs Claude and ChatGPT out.`}
-            actionLabel={stop.isPending ? "Disconnecting…" : "Disconnect"}
-            disabled={stop.isPending}
-            onPress={() => stop.mutate()}
-            error={stop.isError ? errorText(stop.error) : null}
-          />
-        ) : null}
-      </>
-    );
-  } else if (step === "installing") {
-    body = <SettingsRow label="Cloudflare" hint="Installing cloudflared…" />;
-  } else if (step === "signing-in") {
-    body = (
+      ) : null}
+    </>
+  );
+}
+
+/** Connect for Cloudflare: says first how cloudflared would be installed, if it is missing, and installs it only on Install. */
+function CloudflareSetup({ tunnel, blocked }: { tunnel?: TunnelView; blocked: boolean }) {
+  const client = useQueryClient();
+  const begin = useRpc(tunnelSetupRpc);
+  // How God Mode would install cloudflared, while the user decides; null otherwise.
+  const [installer, setInstaller] = useState<string | null>(null);
+  const start = useMutation({
+    mutationFn: (install: boolean) => begin({ install }),
+    onSuccess: (setup) => {
+      setInstaller(setup.step === "needs-install" ? (setup.installer ?? "") : null);
+      if (setup.loginUrl) void openExternalUrl(setup.loginUrl);
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+    },
+  });
+  const step = tunnel?.setup.step ?? "idle";
+  if (step === "installing") return <SettingsRow label="Cloudflare" hint="Installing cloudflared…" />;
+  if (step === "signing-in") {
+    return (
       <SettingsAction
         label="Cloudflare"
         hint="Sign in, pick your domain and press Authorize."
@@ -145,24 +181,168 @@ function AddressSection({ tunnel }: { tunnel?: TunnelView }) {
         onPress={() => tunnel?.setup.loginUrl && void openExternalUrl(tunnel.setup.loginUrl)}
       />
     );
-  } else if (step === "creating") {
-    body = <SettingsRow label="Cloudflare" hint="Creating the address…" />;
-  } else {
-    body = (
-      <SettingsAction
-        label="Cloudflare"
-        hint="Needs a domain in your Cloudflare account. Press Connect, sign in, pick the domain, press Authorize. For another Cloudflare account, sign out of dash.cloudflare.com first."
-        actionLabel={start.isPending ? "Starting…" : "Connect"}
-        disabled={start.isPending}
-        onPress={() => start.mutate()}
-        error={tunnel?.setup.error ?? (start.isError ? errorText(start.error) : null)}
-      />
+  }
+  if (step === "creating") return <SettingsRow label="Cloudflare" hint="Creating the address…" />;
+  if (installer !== null) {
+    return (
+      <>
+        <SettingsAction
+          label="Install cloudflared?"
+          hint={`${installer} Then you sign in to Cloudflare.`}
+          actionLabel={start.isPending ? "Installing…" : "Install"}
+          disabled={start.isPending}
+          onPress={() => start.mutate(true)}
+          error={start.isError ? errorText(start.error) : null}
+        />
+        <SettingsAction label="Not now" hint="Nothing is installed." actionLabel="Cancel" disabled={start.isPending} onPress={() => setInstaller(null)} />
+      </>
     );
   }
   return (
-    <SettingsSection title="Address">
-      <SettingsCard>{body}</SettingsCard>
-    </SettingsSection>
+    <SettingsAction
+      label="Cloudflare"
+      hint="Your own domain in Cloudflare, such as gm.example.com. Press Connect, sign in, pick the domain, press Authorize. For another Cloudflare account, sign out of dash.cloudflare.com first."
+      actionLabel={start.isPending ? "Starting…" : "Connect"}
+      disabled={blocked || start.isPending}
+      onPress={() => start.mutate(false)}
+      error={tunnel?.setup.error ?? (start.isError ? errorText(start.error) : null)}
+    />
+  );
+}
+
+/** A Tailscale step in progress, while connecting and while turning on again; null when none is. */
+function TailscaleProgress({ setup }: { setup: TailscaleView["setup"] }) {
+  if (setup.step === "installing") return <SettingsRow label="Tailscale" hint="Installing Tailscale…" />;
+  if (setup.step === "checking") return <SettingsRow label="Tailscale" hint="Setting up Tailscale…" />;
+  if (setup.step === "signing-in") {
+    return (
+      <SettingsAction
+        label="Sign in to Tailscale"
+        hint="Tailscale's page adds God Mode's machine to your tailnet. Sign in there, then come back here."
+        actionLabel="Open"
+        onPress={() => setup.loginUrl && void openExternalUrl(setup.loginUrl)}
+      />
+    );
+  }
+  if (setup.step === "approving") {
+    return (
+      <SettingsAction
+        label="Allow Funnel"
+        hint="Allow Funnel on Tailscale's page, then come back here."
+        actionLabel="Open"
+        onPress={() => setup.approveUrl && void openExternalUrl(setup.approveUrl)}
+      />
+    );
+  }
+  return null;
+}
+
+/** The Tailscale address in use: its state, Turn on for an address that stopped working, and Disconnect under Edit. */
+function TailscaleAddress({ tailscale }: { tailscale: TailscaleView }) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const begin = useRpc(tailscaleSetupRpc);
+  const unplug = useRpc(tailscaleDisconnectRpc);
+  const [open, setOpen] = useState(false);
+  const again = useMutation({
+    mutationFn: () => begin({}),
+    onSuccess: (setup) => {
+      const link = setup.loginUrl ?? setup.approveUrl;
+      if (link) void openExternalUrl(link);
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+    },
+  });
+  const stop = useMutation({
+    mutationFn: () => unplug({}),
+    onSuccess: ({ hostname, left, own }) => {
+      setOpen(false);
+      if (own) toast.show("Disconnected. Remove the machine god-mode in Tailscale's admin console if you no longer need it.");
+      else toast.show(left && hostname ? `Disconnected. Tailscale could not be asked: turn off the funnel for ${hostname} in Tailscale.` : "Disconnected.");
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+    },
+  });
+  const busy = funnelBusy(tailscale);
+  const host = (tailscale.url ?? "").replace(/^https:\/\//, "");
+  const disconnectHint = tailscale.own
+    ? `Turns off God Mode's funnel, signs God Mode's own Tailscale out and deletes it on this Mac: Claude and ChatGPT cannot reach God Mode until you connect an address again. The machine god-mode stays listed in your Tailscale admin console; remove it there if you no longer need it. ${NEW_ADDRESS_SIGNS_OUT}`
+    : `Turns off God Mode's funnel in Tailscale and forgets the address on this Mac: Claude and ChatGPT cannot reach God Mode until you connect an address again. Tailscale itself stays as it is. ${NEW_ADDRESS_SIGNS_OUT}`;
+  return (
+    <>
+      <SettingsAction
+        label={`${host} · ${tailscale.connected ? "Working" : "Not working"}`}
+        hint={tailscale.own ? "Claude and ChatGPT reach this Mac here, through Tailscale Funnel on God Mode's own Tailscale." : "Claude and ChatGPT reach this Mac here, through Tailscale Funnel."}
+        error={tailscale.connected ? null : tailscale.problem}
+        actionLabel={open ? "Done" : "Edit"}
+        onPress={() => setOpen(!open)}
+      />
+      <TailscaleProgress setup={tailscale.setup} />
+      {!tailscale.connected && !busy ? (
+        <SettingsAction
+          label="Turn the address on again"
+          hint="God Mode asks Tailscale for this address again."
+          actionLabel={again.isPending ? "Turning on…" : "Turn on"}
+          disabled={again.isPending}
+          onPress={() => again.mutate()}
+          error={tailscale.setup.error ?? (again.isError ? errorText(again.error) : null)}
+        />
+      ) : null}
+      {open ? (
+        <SettingsAction
+          label="Disconnect Tailscale"
+          hint={disconnectHint}
+          actionLabel={stop.isPending ? "Disconnecting…" : "Disconnect"}
+          disabled={stop.isPending}
+          onPress={() => stop.mutate()}
+          error={stop.isError ? errorText(stop.error) : null}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Connect for Tailscale: uses the Tailscale installed here; without one, says first how God Mode would
+ * install its own and installs it only on Install. Opens Tailscale's pages to sign in and to allow Funnel.
+ */
+function TailscaleSetup({ tailscale, blocked }: { tailscale?: TailscaleView; blocked: boolean }) {
+  const client = useQueryClient();
+  const begin = useRpc(tailscaleSetupRpc);
+  // How God Mode would install its own Tailscale, while the user decides; null otherwise.
+  const [installer, setInstaller] = useState<string | null>(null);
+  const start = useMutation({
+    mutationFn: (install: boolean) => begin({ install }),
+    onSuccess: (setup) => {
+      setInstaller(setup.step === "needs-install" ? (setup.installer ?? "") : null);
+      const link = setup.loginUrl ?? setup.approveUrl;
+      if (link) void openExternalUrl(link);
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+    },
+  });
+  if (tailscale && funnelBusy(tailscale)) return <TailscaleProgress setup={tailscale.setup} />;
+  if (installer !== null) {
+    return (
+      <>
+        <SettingsAction
+          label="Install Tailscale?"
+          hint={installer}
+          actionLabel={start.isPending ? "Installing…" : "Install"}
+          disabled={start.isPending}
+          onPress={() => start.mutate(true)}
+          error={start.isError ? errorText(start.error) : null}
+        />
+        <SettingsAction label="Not now" hint="Nothing is installed." actionLabel="Cancel" disabled={start.isPending} onPress={() => setInstaller(null)} />
+      </>
+    );
+  }
+  return (
+    <SettingsAction
+      label="Tailscale"
+      hint="No domain needed: a name in your tailnet, such as god-mode.tail1234.ts.net, public through Tailscale Funnel. God Mode uses the Tailscale installed here; without one it runs its own, after asking. The first time, you sign in to Tailscale and allow Funnel."
+      actionLabel={start.isPending ? "Starting…" : "Connect"}
+      disabled={blocked || start.isPending}
+      onPress={() => start.mutate(false)}
+      error={tailscale?.setup.error ?? (start.isError ? errorText(start.error) : null)}
+    />
   );
 }
 

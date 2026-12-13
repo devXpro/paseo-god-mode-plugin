@@ -15,9 +15,10 @@ failures are reported. The short version for users is in the [README](../README.
 - **Who can call.** Only a connection that went through God Mode's OAuth: Claude or ChatGPT, approved
   by you with Allow in a browser God Mode's Connect opened, or with a code from God Mode's screen.
   Every other request to `/mcp` gets `401`.
-- **The path.** Claude's and ChatGPT's servers call `https://gm.<your domain>/mcp`. Your Cloudflare
-  tunnel brings the request to 127.0.0.1:47860 on the Mac; `cloudflared` dials out, so no port is open
-  on the Mac or the router.
+- **The path.** Claude's and ChatGPT's servers call the address: `https://gm.<your domain>/mcp` through
+  your Cloudflare tunnel, or `https://<machine>.<tailnet>.ts.net/mcp` through Tailscale Funnel. Either
+  brings the request to 127.0.0.1:47860 on the Mac; `cloudflared` and Tailscale dial out, so no port is
+  open on the Mac or the router.
 
 ## Signing in
 
@@ -25,12 +26,20 @@ failures are reported. The short version for users is in the [README](../README.
   (`/api/mcp/auth_callback` on `claude.ai` or `claude.com`) or ChatGPT's
   (`/connector_platform_oauth_redirect` or `/connector/oauth/<id>` on `chatgpt.com` or
   `chat.openai.com`): that exact path over https, not any page on those hosts. God Mode names each
-  connection by its callback, not by what the client calls itself. A registration nobody signed in with
-  is dropped after a day; one that signed in is kept after Disconnect, so its assistant can sign in
-  again with it.
+  connection by its callback, not by what the client calls itself. A registration names at most ten
+  callbacks. A registration nobody signed in with is dropped after a day, and at most 50 of them are
+  kept, the oldest going first; one that signed in is kept after Disconnect, so its assistant can sign
+  in again with it.
+- **One browser per page.** Opening the sign-in page sets a cookie (`__Host-gm_browser`: `Secure`,
+  `HttpOnly`, `SameSite=Lax`, ten minutes) that ties the page to that browser. A code or Allow sent for
+  the page from any other browser is refused, and the page is not shown there again. A form sent from
+  another site, as its browser says in `Sec-Fetch-Site` or `Origin`, is refused before that. So the way
+  back to the assistant, which carries the authorization code, only ever goes to the browser the page
+  was opened in. At most 100 sign-in pages are open at once; a page needs an S256 challenge and a state
+  under 4 KB.
 - **One press.** The sign-in page runs one script, allowed by its hash and nothing else: its button sends
-  the form once. A page sent again within five minutes of its sign-in goes back to the assistant the same
-  way, or says the assistant is connected once it has taken its sign-in.
+  the form once. A page sent again from the same browser within five minutes of its sign-in goes back to
+  the assistant the same way, or says the assistant is connected once it has taken its sign-in.
 - **Allow.** Connect on God Mode's screen opens `https://gm.<your domain>/connect/<link>` in the browser
   of the device you pressed it on. The link works once and for ten minutes. It sets a cookie
   (`__Host-gm_signin`: `Secure`, `HttpOnly`, `SameSite=Lax`) that lets that browser approve one
@@ -38,8 +47,9 @@ failures are reported. The short version for users is in the [README](../README.
   browser shows Allow instead of the code; Allow spends the cookie. Another site's form never carries
   the cookie, and a link or cookie someone else got hold of does nothing once spent or ten minutes old.
 - **The code.** In a browser without that cookie the sign-in page asks for an 8-digit code, which God
-  Mode's screen then shows under Connect. It works once, for five minutes, with five tries; a new press replaces
-  it. Without an open code or a signed-in browser nobody can sign in.
+  Mode's screen then shows under Connect. It works once, for five minutes; a new press replaces it. Each
+  page takes five wrong tries and then closes, so someone else's tries never lock your code. Without an
+  open code or a signed-in browser nobody can sign in.
 - **Tokens.** PKCE (S256) on every sign-in. An access token lasts an hour; a refresh token lasts 30
   days, is spent on use and replaced; one that is used a second time revokes every token of that
   sign-in. A registration that signs in again replaces its earlier sign-in, and a sign-in with nothing
@@ -47,8 +57,8 @@ failures are reported. The short version for users is in the [README](../README.
   hashes only.
 - **Disconnect** under an account on God Mode's screen revokes that connection at once. The assistant
   then has to sign in again: Connect on God Mode's screen, then reconnect in the assistant.
-- **A new address** (the tunnel disconnected and set up on another hostname) signs every connection
-  out: the assistants' connectors point at the old address.
+- **A new address** (the address disconnected and set up on another hostname, or the other way)
+  signs every connection out: the assistants' connectors point at the old address.
 - **What sign-in cannot stop:** approving a page someone else opened. For ten minutes after Connect, a
   sign-in page that some site open in the same browser started for its own connector would show
   Allow too, and anyone can make a page into which you type your code. Press Allow, or type the code,
@@ -68,6 +78,30 @@ failures are reported. The short version for users is in the [README](../README.
   records. God Mode deletes it as soon as the tunnel and its hostname exist.
 - **Your Cloudflare account** controls the address: protect it with two-factor sign-in, and give no one
   else rights to edit its DNS or tunnels.
+- **Installing `cloudflared`** happens only after you press **Install** on the screen, which first says
+  how: Homebrew's formula, or Cloudflare's latest release build from github.com/cloudflare/cloudflared.
+
+## Tailscale Funnel
+
+- **Tailscale does not decrypt the traffic.** Funnel's relay servers pass the encrypted connection on;
+  TLS ends in Tailscale on the Mac, which hands the request to the gateway on 127.0.0.1. Funnel serves
+  HTTPS only. Anthropic and OpenAI see what their assistant reads, as with any connector.
+- **The address is public** while the funnel is on: anyone on the internet can reach it, and God
+  Mode's sign-in decides who gets in, as with Cloudflare. The name shows your tailnet's name, and
+  Tailscale's HTTPS certificates put machine names in public certificate transparency logs.
+- **Allowing Funnel** is the tailnet admin's decision, made once on Tailscale's page: it turns on HTTPS
+  certificates and adds the `funnel` attribute to the tailnet policy. God Mode turns on and off only
+  the funnel to its own gateway, on a port nothing else of yours uses.
+- **With your own Tailscale**, God Mode installs nothing and keeps no Tailscale credential: it runs the
+  `tailscale` command line that is already there, as you.
+- **God Mode's own Tailscale** is installed only after you press **Install**, from Homebrew or from
+  Tailscale's own downloads. It runs as you, in userspace mode: no VPN, no root, no change to the Mac's
+  routes or DNS; it carries the funnel and nothing else. Its state in `~/.paseo/god-mode/tailscale/`,
+  readable only by you, holds the machine's key: whoever copies it can run that machine in your
+  tailnet. Like any Tailscale, it talks to Tailscale's coordination and relay servers and sends
+  Tailscale its usual diagnostic logs. **Disconnect** signs it out and deletes that state; the machine
+  stays listed, signed out, in your admin console until you remove it.
+- **Your Tailscale account** controls the machine and its funnel: protect it like any admin account.
 
 ## Writes
 
@@ -191,7 +225,7 @@ Mac's Paseo.
 
 ## What leaves your Mac
 
-- Tool results go to Claude or ChatGPT, through Cloudflare, like the chat text you ask about. Pictures
+- Tool results go to Claude or ChatGPT, through Cloudflare or Tailscale, like the chat text you ask about. Pictures
   from a chat are read only when you ask for them (`show_images`) and only the ones the chat itself
   shows; no copy is kept.
 - Plugin answers are trimmed to the fields the plugin marked (`output.fields`); keys that look secret

@@ -1,15 +1,15 @@
 # Architecture
 
 God Mode is a Paseo plugin that is also an MCP server. Its server half runs a small **gateway** on the
-Mac; the user's own **Cloudflare tunnel** gives that gateway a public address; **Claude** and
+Mac; the user's own **Cloudflare tunnel** or **Tailscale Funnel** gives that gateway a public address; **Claude** and
 **ChatGPT** connect to the address over OAuth; the **core** behind the gateway turns their tool calls
 into requests to the Paseo daemon on the same Mac.
 
 ```mermaid
 flowchart LR
-    claude(["Claude"]) -->|"HTTPS · MCP · OAuth"| edge["Cloudflare<br/>gm.your-domain"]
+    claude(["Claude"]) -->|"HTTPS · MCP · OAuth"| edge["Cloudflare: gm.your-domain<br/>or Tailscale Funnel: mac.tailnet.ts.net"]
     chatgpt(["ChatGPT"]) -->|"HTTPS · MCP · OAuth"| edge
-    edge -->|"tunnel, dialled out<br/>by cloudflared"| gateway["Gateway<br/>127.0.0.1:47860"]
+    edge -->|"dialled out by cloudflared<br/>or by Tailscale"| gateway["Gateway<br/>127.0.0.1:47860"]
     subgraph mac["Your Mac — Paseo"]
         gateway --> core["MCP core<br/>tools and rules"]
         core -->|"local WebSocket,<br/>local credential"| daemon["Paseo daemon"]
@@ -25,11 +25,12 @@ flowchart LR
 | Part | Where | What it does |
 | --- | --- | --- |
 | Screen | `client/home.tsx`, `index.client.tsx` | The sidebar row and the screen: the address, a row per Claude and ChatGPT account, Connect for each assistant, the voice buttons, the other Macs with their Connect. |
-| Plugin server | `index.server.ts` | Starts the gateway and the tunnel with the plugin and answers the screen's RPCs. |
+| Plugin server | `index.server.ts` | Starts the gateway and the address with the plugin and answers the screen's RPCs. One address at a time: Cloudflare or Tailscale. |
 | Gateway | `server/gateway/http.ts`, `service.ts` | HTTP on 127.0.0.1:47860: OAuth discovery and endpoints, the link Connect opens, the sign-in page, `/mcp`. |
-| OAuth | `server/gateway/oauth.ts` | Registrations, the links from Connect and the browsers they signed in, the sign-in code, tokens (stored as hashes), refresh rotation, named connections. |
+| OAuth | `server/gateway/oauth.ts` | Registrations, sign-in pages tied to the browser that opened them, the links from Connect and the browsers they signed in, the sign-in code, tokens (stored as hashes), refresh rotation, named connections. |
 | Call log | `server/gateway/calllog.ts` | One JSON line per tool call in `~/.paseo/god-mode/calls.jsonl`, read by `get_logs`. |
-| Tunnel | `server/tunnel/cloudflared.ts` | Installs `cloudflared`, signs in, creates the tunnel and its hostname, keeps it running until Disconnect. |
+| Cloudflare | `server/tunnel/cloudflared.ts` | Installs `cloudflared` once the user agrees, signs in, creates the tunnel and its hostname, keeps it running until Disconnect. |
+| Tailscale | `server/tunnel/tailscale.ts` | Turns a Tailscale funnel to the gateway on and off and checks that it is on: in the user's Tailscale, or in God Mode's own `tailscaled` in userspace mode, which it installs once the user agrees, runs and signs in. |
 | Tools and rules | `server/core/mcp.mjs` | Instructions, tool metadata, dispatch, deadlines, logging hooks. |
 | Paseo operations | `server/core/paseo.mjs`, `local.mjs` | One local connection per call: chats, turns, activity, images, writes, models, slash commands, plugins; the route to another Mac. |
 | Plugin contract | `server/core/capabilities.mjs` | Checks `meta.describe` answers, resolves names, checks arguments, trims answers, signs confirmations. |
@@ -70,7 +71,8 @@ sequenceDiagram
   ChatGPT.
 - The link from Connect works once and for ten minutes; the browser it opened can approve one
   connection with Allow for ten minutes. Any other browser needs the code: 8 digits, shown under
-  Connect once such a page asks for it, good once, for five minutes and five tries. Without either nobody can sign in.
+  Connect once such a page asks for it, good once, for five minutes; a page closes after five wrong
+  tries. Without either nobody can sign in. A sign-in page answers only the browser that opened it.
 - Each account is one registration and one sign-in, named Claude, Claude 2… on the screen; a new
   sign-in of the same registration replaces the old one.
 - The assistant refreshes its token by itself; a refresh token is spent on use, and one that comes
@@ -169,11 +171,14 @@ sequenceDiagram
   the same owner access there as on the main Mac; confirmations are bound to the Mac they were given
   on ([security](security.md#other-macs)).
 
-## The tunnel
+## The address
 
-The Address button runs the whole setup from the plugin server:
+The Address section runs the whole setup from the plugin server, in one of two ways.
 
-1. finds `cloudflared` (Homebrew's, or a copy in `~/.paseo/god-mode/bin/`) and installs it if missing;
+**Cloudflare:**
+
+1. finds `cloudflared` (Homebrew's, or a copy in `~/.paseo/god-mode/bin/`); if it is missing, answers
+   how it would install it and installs it only when the screen asks again after the user's Install;
 2. starts `cloudflared tunnel login` with no browser on the Mac and opens its link on the device where
    the button was pressed;
 3. when Cloudflare hands over the sign-in key, creates the tunnel `god-mode`, routes `gm.<domain>` to
@@ -181,6 +186,24 @@ The Address button runs the whole setup from the plugin server:
    127.0.0.1:47860 and nothing else;
 4. deletes the sign-in key (`~/.cloudflared/cert.pem`) and runs `cloudflared` for as long as the
    plugin runs, restarting it with a growing pause when it stops.
+
+**Tailscale:**
+
+1. finds the user's Tailscale: the app's command line, or one whose `tailscaled` answers on its usual
+   socket. Without one, it answers how it would install its own and installs it only when the screen
+   asks again after Install (Homebrew on a Mac, Tailscale's static build on Linux), runs
+   `tailscaled --tun=userspace-networking` with its state and socket in `~/.paseo/god-mode/tailscale/`,
+   and signs it in with `tailscale up --hostname=god-mode`, whose sign-in link the screen opens;
+2. reads the machine's tailnet name from `tailscale status --json`, then `tailscale funnel status --json`,
+   and picks port 443, 8443 or 10000: the one it had, or the first that serves nothing else;
+3. runs `tailscale funnel --bg --yes --https=<port> http://127.0.0.1:47860`. The first time, Tailscale
+   prints a link to allow Funnel and waits; the screen opens it on the device where the button was
+   pressed;
+4. writes `~/.paseo/god-mode/tailscale.json`. Tailscale keeps the funnel on from then on; the screen's
+   status asks it every few seconds whether the funnel still serves the gateway. God Mode's own
+   `tailscaled` runs as long as the plugin, restarted with a growing pause when it stops. Disconnect
+   runs `tailscale funnel --https=<port> off`, and for God Mode's own also `tailscale logout`, then
+   deletes its state.
 
 ## Where the model's guidance lives
 
@@ -200,7 +223,7 @@ text for the model is English; the assistant answers in the user's language.
 index.server.ts, index.client.tsx   the plugin's entry points
 client/                             the screen and the voice button
 server/gateway/                     HTTP, OAuth, the call log, the service that starts them
-server/tunnel/                      cloudflared: install, sign-in, create, run
+server/tunnel/                      the address: cloudflared (install, sign-in, create, run) and Tailscale Funnel
 server/core/                        the MCP core: tools, rules, Paseo operations (plain JS, node --test)
 server/voice-button/                launching ChatGPT's voice chat on a Mac
 shared/                             RPC contracts, the version, the app's connection to another Mac

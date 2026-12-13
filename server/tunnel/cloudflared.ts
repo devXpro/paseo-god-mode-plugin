@@ -1,7 +1,8 @@
 // God Mode's tunnel: cloudflared publishes the gateway at https://<label>.<domain> through the user's
-// own Cloudflare account. The plugin installs cloudflared when it is missing, signs in through a link
-// the user opens wherever they pressed the button, creates the tunnel and its DNS record, deletes the
-// sign-in key, and keeps cloudflared running for as long as the plugin runs, or until Disconnect.
+// own Cloudflare account. When cloudflared is missing, the plugin says how it would install it and does
+// so only once the user agrees; then it signs in through a link the user opens wherever they pressed the
+// button, creates the tunnel and its DNS record, deletes the sign-in key, and keeps cloudflared running
+// for as long as the plugin runs, or until Disconnect.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -19,6 +20,8 @@ export interface TunnelRecord {
 
 export type SetupState =
   | { step: "idle" }
+  /** cloudflared is missing: how God Mode would install it, for the user to agree to first. Never kept as the state. */
+  | { step: "needs-install"; installer: string }
   | { step: "installing" }
   | { step: "signing-in"; loginUrl: string; expiresAt: string }
   | { step: "creating" }
@@ -67,6 +70,13 @@ export function releaseAsset(platform: NodeJS.Platform, cpu: string): { name: st
     return { name: `cloudflared-linux-${build}`, packed: false };
   }
   return { name: `cloudflared-darwin-${cpu === "arm64" ? "arm64" : "amd64"}.tgz`, packed: true };
+}
+
+/** What installing cloudflared here would do, said before anything is installed: Homebrew's formula, or Cloudflare's release build. */
+export function installerText(brew: string | null, platform: NodeJS.Platform, cpu: string): string {
+  if (brew) return "God Mode needs cloudflared, Cloudflare's tunnel program, and installs it with Homebrew: brew install cloudflared.";
+  const { name } = releaseAsset(platform, cpu);
+  return `God Mode needs cloudflared, Cloudflare's tunnel program, and downloads Cloudflare's latest ${name} from github.com/cloudflare/cloudflared into its own folder.`;
 }
 
 /** `ps` is in /bin on macOS and on most Linux systems, and only in /usr/bin on some. */
@@ -184,15 +194,26 @@ export class Tunnel {
     return { hostname };
   }
 
+  /** Whether this address is in use or being set up: then the other one waits. */
+  active(): boolean {
+    return this.record !== null || this.setupState.step === "installing" || this.setupState.step === "signing-in" || this.setupState.step === "creating";
+  }
+
   /**
-   * The one-button setup: install cloudflared if needed, then a sign-in link for the user to open.
+   * The one-button setup: cloudflared, then a sign-in link for the user to open. Without cloudflared and
+   * without the user's yes (`confirmed`) it installs nothing and answers how it would install it.
    * Returns once the link is known; creating the tunnel follows when Cloudflare hands over the key.
    */
-  async beginSetup(label = "gm"): Promise<SetupState> {
+  async beginSetup(confirmed = false, label = "gm"): Promise<SetupState> {
     if (this.setupState.step === "installing" || this.setupState.step === "signing-in" || this.setupState.step === "creating") return this.setupState;
     try {
+      const found = findCloudflared();
+      if (!found && !confirmed) {
+        this.setupState = { step: "idle" };
+        return { step: "needs-install", installer: installerText(BREW.find((path) => existsSync(path)) ?? null, process.platform, arch()) };
+      }
       this.setupState = { step: "installing" };
-      const binary = findCloudflared() ?? (await install());
+      const binary = found ?? (await install());
       await rm(originCert(), { force: true });
       const { loginUrl, done } = await this.signIn(binary);
       this.setupState = { step: "signing-in", loginUrl, expiresAt: new Date(Date.now() + LOGIN_WAIT_MS).toISOString() };

@@ -1,8 +1,9 @@
 // OAuth 2.1 for one user and two assistants. Claude and ChatGPT register themselves (dynamic client
 // registration, accepted only with their own callbacks). The user approves a sign-in with one click in
 // a browser that God Mode's Connect button in Paseo opened, or, in any other browser, with a short code
-// that God Mode's screen shows. Every token is kept as a hash. A refresh token is spent on use; one that
-// comes back again revokes everything issued from the same sign-in.
+// that God Mode's screen shows. A sign-in page answers only the browser that opened it, so its way back,
+// which carries the authorization code, never goes to anyone else. Every token is kept as a hash. A
+// refresh token is spent on use; one that comes back again revokes everything issued from the same sign-in.
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
 export type Assistant = "Claude" | "ChatGPT";
@@ -11,14 +12,27 @@ export const SCOPE = "god-mode";
 export const ACCESS_TTL_MS = 60 * 60_000;
 export const REFRESH_TTL_MS = 30 * 24 * 60 * 60_000;
 export const SIGN_IN_TTL_MS = 5 * 60_000;
+/** Wrong codes one sign-in page takes before it is closed. The code itself stays good for the user's own page. */
 export const MAX_TRIES = 5;
 /** How long the link from Connect, and then the browser it signed in, can approve a connection. */
 export const BROWSER_TTL_MS = 10 * 60_000;
 export const MAX_NAME = 40;
-const PAGE_TTL_MS = 10 * 60_000;
+export const PAGE_TTL_MS = 10 * 60_000;
+/** Sign-in pages open at once. A flood waits for them to expire instead of growing memory or guessing the code. */
+export const MAX_PAGES = 100;
+/** Callbacks one registration may name: Claude registers one, ChatGPT one or two. */
+export const MAX_CALLBACKS = 10;
+/** Registrations nobody signed in with that are kept; past this the oldest go, so a flood cannot grow the state. */
+export const MAX_UNUSED_CLIENTS = 50;
 const GRANT_TTL_MS = 5 * 60_000;
 // A registration nobody signed in with is dropped after a day: every connect attempt registers anew.
 const UNUSED_CLIENT_MS = 24 * 60 * 60_000;
+// An S256 challenge is the base64url of a SHA-256: 43 characters, nothing else.
+const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+const MAX_STATE = 4096;
+const MAX_SCOPE = 512;
+const FOREIGN_PAGE = "This sign-in page was opened in another browser. Start connecting again from Claude or ChatGPT, in this browser.";
+const PAGE_LOCKED = "Too many wrong codes on this page. Start connecting again from Claude or ChatGPT.";
 
 export type AuthMethod = "none" | "client_secret_post" | "client_secret_basic";
 
@@ -79,6 +93,10 @@ interface Page {
   challenge: string;
   scope: string;
   expiresAt: number;
+  /** The hash of the browser that opened the page: no other browser can submit it. */
+  browser: string;
+  /** Wrong codes typed on this page. */
+  tries: number;
 }
 
 export const emptyState = (): OAuthState => ({ clients: {}, tokens: {}, families: {} });
@@ -119,7 +137,7 @@ export function cleanName(name: string): string | null {
 }
 
 export class OAuth {
-  private signIn: { code: string; expiresAt: number; tries: number } | null = null;
+  private signIn: { code: string; expiresAt: number } | null = null;
   /** Until when a sign-in page that asks for the code is open somewhere: only then does Paseo show the code. */
   private codeAskedUntil = 0;
   private readonly pages = new Map<string, Page>();
@@ -128,8 +146,8 @@ export class OAuth {
   private readonly links = new Map<string, { assistant: Assistant; expiresAt: number }>();
   /** Browsers a link signed in, by the hash of their cookie: until when they can approve. */
   private readonly browsers = new Map<string, number>();
-  /** Pages already approved, for a second press of the button: where the first one went, and its grant. */
-  private readonly done = new Map<string, { redirect: string; grant: string; assistant: Assistant; expiresAt: number }>();
+  /** Pages already approved, for a second press of the button in the same browser: where the first one went, and its grant. */
+  private readonly done = new Map<string, { redirect: string; grant: string; assistant: Assistant; expiresAt: number; browser: string }>();
   private readonly state: OAuthState;
   private readonly save: (state: OAuthState) => void;
   private readonly now: () => number;
@@ -151,7 +169,7 @@ export class OAuth {
   /** A fresh sign-in code for the screen in Paseo. It replaces the previous one. */
   newCode(): { code: string; expiresAt: string } {
     const code = String(randomInt(10_000_000, 100_000_000));
-    this.signIn = { code, expiresAt: this.now() + SIGN_IN_TTL_MS, tries: 0 };
+    this.signIn = { code, expiresAt: this.now() + SIGN_IN_TTL_MS };
     return { code, expiresAt: new Date(this.signIn.expiresAt).toISOString() };
   }
 
@@ -194,6 +212,9 @@ export class OAuth {
   register(meta: unknown): Reply {
     const body = (meta ?? {}) as { redirect_uris?: unknown; token_endpoint_auth_method?: unknown };
     const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [];
+    if (uris.length > MAX_CALLBACKS) {
+      return { status: 400, body: { error: "invalid_redirect_uri", error_description: `At most ${MAX_CALLBACKS} callbacks per registration.` } };
+    }
     const assistants = new Set(uris.map(assistantFor));
     if (!uris.length || assistants.has(null) || assistants.size !== 1) {
       return { status: 400, body: { error: "invalid_redirect_uri", error_description: "Only Claude's and ChatGPT's callbacks are accepted." } };
@@ -222,54 +243,64 @@ export class OAuth {
     };
   }
 
-  /** The sign-in page for an authorization request, or why there is none. */
-  openPage(query: Record<string, string | undefined>): { pageId: string; assistant: Assistant; host: string } | { error: string } {
+  /**
+   * The sign-in page for an authorization request, or why there is none. `browser` is the secret in the
+   * cookie of the browser asking: only that browser can submit the page.
+   */
+  openPage(query: Record<string, string | undefined>, browser: string): { pageId: string; assistant: Assistant; host: string } | { error: string } {
     const client = query.client_id ? this.state.clients[query.client_id] : undefined;
     if (!client) return { error: "This connection is not registered. Remove it in the app and add it again." };
     if (!query.redirect_uri || !client.redirectUris.includes(query.redirect_uri)) return { error: "This callback was not registered for the connection." };
-    if (query.response_type !== "code" || !query.code_challenge || (query.code_challenge_method ?? "S256") !== "S256") {
+    if (query.response_type !== "code" || !S256_CHALLENGE.test(query.code_challenge ?? "") || (query.code_challenge_method ?? "S256") !== "S256") {
       return { error: "The request needs response_type=code and an S256 PKCE challenge." };
     }
+    if ((query.state ?? "").length > MAX_STATE || (query.scope ?? "").length > MAX_SCOPE) return { error: "The request is too long." };
     this.sweep();
+    if (this.pages.size >= MAX_PAGES) return { error: "Too many sign-ins are open at once. Try again in ten minutes." };
     const pageId = random(16);
     this.pages.set(pageId, {
       clientId: query.client_id as string,
       redirectUri: query.redirect_uri,
       state: query.state,
-      challenge: query.code_challenge,
+      challenge: query.code_challenge as string,
       scope: query.scope || SCOPE,
       expiresAt: this.now() + PAGE_TTL_MS,
+      browser: sha(browser),
+      tries: 0,
     });
     return { pageId, assistant: client.assistant, host: new URL(query.redirect_uri).hostname };
   }
 
-  pageInfo(pageId: string): { assistant: Assistant; host: string } | null {
+  /** Who a page signs in, for showing it again in the browser that opened it; null for any other browser. */
+  pageInfo(pageId: string, browser: string | undefined): { assistant: Assistant; host: string } | null {
     const page = this.pages.get(pageId);
-    if (!page || page.expiresAt < this.now()) return null;
+    if (!page || page.expiresAt < this.now() || !this.openedBy(page.browser, browser)) return null;
     const client = this.state.clients[page.clientId];
     return client ? { assistant: client.assistant, host: new URL(page.redirectUri).hostname } : null;
   }
 
   /** The code the user typed: on success, where to send the browser back with an authorization code. */
-  submitCode(pageId: string, code: string, issuer: string): { redirect: string } | { error: string; again: boolean } {
+  submitCode(pageId: string, code: string, issuer: string, browser: string | undefined): { redirect: string } | { error: string; again: boolean } {
     const page = this.pages.get(pageId);
     if (!page || page.expiresAt < this.now()) return { error: "This page expired. Start connecting again.", again: false };
+    if (!this.openedBy(page.browser, browser)) return { error: FOREIGN_PAGE, again: false };
+    if (page.tries >= MAX_TRIES) return { error: PAGE_LOCKED, again: false };
     const signIn = this.signIn;
     if (!signIn || signIn.expiresAt < this.now()) return { error: "No sign-in code is open. Press Connect in God Mode in Paseo for a new one.", again: true };
-    if (signIn.tries >= MAX_TRIES) return { error: "Too many wrong codes. Press Connect in God Mode in Paseo for a new one.", again: true };
     if (!same(code.replace(/\D/g, ""), signIn.code)) {
-      signIn.tries += 1;
-      const left = MAX_TRIES - signIn.tries;
-      return { error: left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.` : "Wrong code. Press Connect in God Mode in Paseo for a new one.", again: true };
+      page.tries += 1;
+      const left = MAX_TRIES - page.tries;
+      return left > 0 ? { error: `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.`, again: true } : { error: PAGE_LOCKED, again: false };
     }
     this.signIn = null;
     return this.grant(pageId, page, issuer);
   }
 
   /** Allow, in a browser a link from Connect signed in: the same as a right code, and it spends that sign-in. */
-  approve(pageId: string, session: string | undefined, issuer: string): { redirect: string } | { error: string; again: boolean } {
+  approve(pageId: string, session: string | undefined, issuer: string, browser: string | undefined): { redirect: string } | { error: string; again: boolean } {
     const page = this.pages.get(pageId);
     if (!page || page.expiresAt < this.now()) return { error: "This page expired. Start connecting again.", again: false };
+    if (!this.openedBy(page.browser, browser)) return { error: FOREIGN_PAGE, again: false };
     if (!session || !this.signedIn(session)) {
       return { error: "The sign-in from Paseo ran out. Enter the code God Mode shows in Paseo, or press Connect there again.", again: true };
     }
@@ -278,12 +309,13 @@ export class OAuth {
   }
 
   /**
-   * A page approved a moment ago and submitted again (a second press while the browser was leaving): the
-   * same way back while the assistant has not taken its grant, then that it is connected. Null otherwise.
+   * A page approved a moment ago and submitted again from the browser that approved it (a second press
+   * while the browser was leaving): the same way back while the assistant has not taken its grant, then
+   * that it is connected. Null otherwise, and always for another browser: the way back carries the code.
    */
-  repeat(pageId: string): { redirect: string } | { connected: Assistant } | null {
+  repeat(pageId: string, browser: string | undefined): { redirect: string } | { connected: Assistant } | null {
     const page = this.done.get(pageId);
-    if (!page || page.expiresAt < this.now()) return null;
+    if (!page || page.expiresAt < this.now() || !this.openedBy(page.browser, browser)) return null;
     return this.grants.has(page.grant) ? { redirect: page.redirect } : { connected: page.assistant };
   }
 
@@ -389,8 +421,13 @@ export class OAuth {
     if (page.state !== undefined) back.searchParams.set("state", page.state);
     back.searchParams.set("iss", issuer);
     const assistant = this.state.clients[page.clientId]?.assistant;
-    if (assistant) this.done.set(pageId, { redirect: back.toString(), grant: sha(grant), assistant, expiresAt });
+    if (assistant) this.done.set(pageId, { redirect: back.toString(), grant: sha(grant), assistant, expiresAt, browser: page.browser });
     return { redirect: back.toString() };
+  }
+
+  /** Whether the browser asking is the one a page was opened in. */
+  private openedBy(hash: string, browser: string | undefined): boolean {
+    return browser !== undefined && same(hash, sha(browser));
   }
 
   private issue(clientId: string, scope: string, family: string): Reply {
@@ -456,11 +493,16 @@ export class OAuth {
     for (const [key, page] of this.done) if (page.expiresAt < now) this.done.delete(key);
   }
 
+  /** Before a new registration: unused ones older than a day go, and the oldest of the rest past the limit. */
   private dropUnusedClients(): void {
     const used = new Set(Object.values(this.state.families).map((f) => f.clientId));
     const cutoff = this.now() - UNUSED_CLIENT_MS;
-    for (const [id, client] of Object.entries(this.state.clients)) {
-      if (!used.has(id) && !client.signedInAt && Date.parse(client.createdAt) < cutoff) delete this.state.clients[id];
-    }
+    const unused = Object.entries(this.state.clients)
+      .filter(([id, client]) => !used.has(id) && !client.signedInAt)
+      .sort(([, a], [, b]) => a.createdAt.localeCompare(b.createdAt));
+    const over = unused.length - (MAX_UNUSED_CLIENTS - 1);
+    unused.forEach(([id, client], index) => {
+      if (index < over || Date.parse(client.createdAt) < cutoff) delete this.state.clients[id];
+    });
   }
 }
