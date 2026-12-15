@@ -12,7 +12,11 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      # The job token stays out of .git/config, where npm ci's install scripts could read it; only
+      # gh release create needs it, through GH_TOKEN.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24

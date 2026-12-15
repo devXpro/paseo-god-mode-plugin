@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { issueConfirmation } from "./capabilities.mjs";
-import { CHAT_NOTE, listSlashCommandsOn, readChatOn, runSlashCommandOn } from "./paseo.mjs";
+import { CHAT_NOTE, listSlashCommandsOn, readChatOn, runSlashCommandOn, sendMessageOn } from "./paseo.mjs";
 
 // An answer with a chat's words starts with the note that marks them; the rest is as before.
 const body = (text) => {
@@ -290,4 +290,126 @@ test("read_chat shows a compaction as a line and drops the output Paseo repeats 
   const both = await readChatOn(client, { chat: ID, turns: 2 });
   assert.equal(both.data.turns[0].agent_text, "## Context Usage");
   assert.equal(both.data.turns[1].agent_text, "[context compacted from 23k tokens]");
+});
+
+const send = (client, text, args = {}) => sendMessageOn(client, { chat: ID, text, ...args });
+
+test("send_message sends no slash command: a refused one is unavailable, any other goes to run_slash_command", async () => {
+  const client = fakeDaemon();
+  for (const text of ["/heapdump", "/model opus", "/logout", "  /heapdump", "\u200b/heapdump", "\u2060\u202e /logout", "/clear", "/HEAPDUMP"]) {
+    const refused = await send(client, text);
+    assert.equal(refused.data.outcome, "unavailable", text);
+    assert.equal(refused.data.delivered, false, text);
+    assert.match(refused.text, /^Not sent: the message is the slash command \/\w+, which cannot run in Fleet map \[id 293cb3db-bede-4667-b017-faaed6ab58a1\] from here\./, text);
+    assert.ok(refused.data.reason, text);
+  }
+  const compact = await send(client, "/compact keep the plan");
+  assert.equal(compact.data.outcome, "use_run_slash_command");
+  assert.equal(compact.data.command, "/compact");
+  assert.match(compact.text, /Call run_slash_command with this chat, command "\/compact", args "keep the plan"; it may ask the user to confirm first\./);
+  const review = await send(client, "/review --fix");
+  assert.equal(review.data.command, "/code-review", "an alias is the command it stands for");
+  assert.equal((await send(client, "/gm-ping")).data.outcome, "use_run_slash_command", "low risk too: run_slash_command reads its result");
+  const busy = await send(fakeDaemon({ status: "running" }), "/compact", { ifBusy: "steer" });
+  assert.equal(busy.data.outcome, "use_run_slash_command", "not even into a working chat with steer");
+  const codex = fakeDaemon({ provider: "codex", commands: CODEX });
+  assert.equal((await send(codex, "/goal ship it")).data.outcome, "use_run_slash_command");
+  assert.equal(client.state.sent.length + codex.state.sent.length, 0);
+});
+
+test("a risky command sent as a message asks for the same yes as run_slash_command", async () => {
+  const client = fakeDaemon({ onSend: claudeCompacts });
+  const redirected = await send(client, "/compact");
+  assert.equal(redirected.data.outcome, "use_run_slash_command");
+  const asked = await run(client, { command: redirected.data.command });
+  assert.equal(asked.data.outcome, "needs_confirmation");
+  assert.equal(client.state.sent.length, 0);
+  const done = await run(client, { command: redirected.data.command, confirmation: asked.data.confirmation });
+  assert.equal(done.data.outcome, "not_waiting");
+  assert.deepEqual(client.state.sent.map((s) => s.text), ["/compact"]);
+});
+
+test("send_message: a message that only begins with a slash is sent; one whose commands cannot be read is not", async () => {
+  const client = fakeDaemon();
+  for (const text of ["/tmp is full, clean it", "/Users/r/proxy/log.txt has the error", "run /compact later", "/co"]) {
+    const sent = await send(client, text);
+    assert.equal(sent.data.delivered, true, text);
+  }
+  assert.deepEqual(client.state.sent.map((s) => s.text), ["/tmp is full, clean it", "/Users/r/proxy/log.txt has the error", "run /compact later", "/co"]);
+  assert.equal(client.state.lists, 2, "the chat's commands are read only for text that begins with /name");
+  const archived = fakeDaemon({ archivedAt: "2026-10-17T00:00:00Z" });
+  const back = await send(archived, "/context", { ifArchived: "restore" });
+  assert.equal(back.data.outcome, "unavailable");
+  assert.match(back.data.reason, /archived/);
+  const broken = fakeDaemon({ listError: "Agent not found" });
+  const unread = await send(broken, "/tmp is full");
+  assert.equal(unread.data.outcome, "unavailable");
+  assert.match(unread.text, /Paseo could not list its commands \(Agent not found\)\. If it is just how the user's sentence begins, send it reworded/);
+  assert.equal(archived.state.sent.length + broken.state.sent.length, 0);
+});
+
+test("send_message: a plugin's command by its bare name, a chat that lists nothing, and an agent God Mode does not run", async () => {
+  const plugins = [...CLAUDE, { name: "dm:dnd", description: "Run a campaign", argumentHint: "", kind: "skill" }, { name: "a:lint", description: "Lint", argumentHint: "", kind: "skill" }, { name: "b:lint", description: "Lint", argumentHint: "", kind: "skill" }];
+  const client = fakeDaemon({ commands: plugins });
+  const dnd = await send(client, "/dnd load the campaign");
+  assert.equal(dnd.data.outcome, "use_run_slash_command");
+  assert.equal(dnd.data.command, "/dm:dnd");
+  assert.match(dnd.text, /command "\/dm:dnd", args "load the campaign"/);
+  const lint = await send(client, "/lint");
+  assert.equal(lint.data.outcome, "use_run_slash_command", "two plugins have it: run_slash_command asks which");
+  assert.equal(lint.data.command, "/lint");
+  const long = await send(client, `/compact ${"keep ".repeat(50)}`);
+  assert.match(long.text, /command "\/compact" and the rest of the message as args;/);
+  const none = fakeDaemon({ commands: [] });
+  const empty = await send(none, "/gm-ping");
+  assert.equal(empty.data.outcome, "unavailable");
+  assert.match(empty.data.reason, /Paseo listed no commands for it/);
+  const other = fakeDaemon({ provider: "opencode", commands: [{ name: "summarize", description: "Summarise", argumentHint: "" }] });
+  const summarize = await send(other, "/summarize");
+  assert.equal(summarize.data.outcome, "unavailable");
+  assert.match(summarize.data.reason, /not verified/);
+  assert.equal((await send(other, "/tmp is full")).data.delivered, true);
+  assert.equal(client.state.sent.length + none.state.sent.length, 0);
+  assert.deepEqual(other.state.sent.map((s) => s.text), ["/tmp is full"]);
+});
+
+test("send_message: /constructor and /__proto__ are plain words unless the chat lists them", async () => {
+  for (const provider of ["claude", "codex"]) {
+    const client = fakeDaemon({ provider, commands: provider === "codex" ? CODEX : CLAUDE });
+    for (const text of ["/constructor should take the config", "/__proto__ pollution check"]) {
+      const sent = await send(client, text);
+      assert.equal(sent.data.delivered, true, `${provider}: ${text}`);
+      assert.equal(sent.data.reason, undefined, `${provider}: ${text}`);
+    }
+    assert.equal(client.state.sent.length, 2, provider);
+  }
+  const listed = fakeDaemon({ commands: [...CLAUDE, { name: "constructor", description: "Scaffold a module (project)", argumentHint: "", kind: "command" }] });
+  const held = await send(listed, "/constructor the config");
+  assert.equal(held.data.outcome, "use_run_slash_command", "the chat's own command of that name");
+  assert.equal(held.data.command, "/constructor");
+  assert.equal(listed.state.sent.length, 0);
+});
+
+test("send_message: an agent God Mode does not run that lists no commands holds every /name", async () => {
+  const client = fakeDaemon({ provider: "opencode", commands: [] });
+  const held = await send(client, "/compact");
+  assert.equal(held.data.outcome, "unavailable");
+  assert.equal(held.data.delivered, false);
+  assert.match(held.data.reason, /Paseo listed no commands for it/);
+  assert.equal((await send(client, "/Users/r/proxy/log.txt has the error")).data.delivered, true, "a path is still a message");
+  assert.deepEqual(client.state.sent.map((s) => s.text), ["/Users/r/proxy/log.txt has the error"]);
+});
+
+test("send_message: an MCP prompt typed by its display name (/server:prompt (MCP) args) is not sent either", async () => {
+  const client = fakeDaemon({ commands: [...CLAUDE, { name: "mcp__github__pr", description: "Summarise a pull request (MCP)", argumentHint: "<number>", kind: "skill" }] });
+  for (const text of ["/github:pr (MCP) 123", "/GitHub:PR 123", "  /github:pr"]) {
+    const held = await send(client, text);
+    assert.equal(held.data.outcome, "use_run_slash_command", text);
+    assert.equal(held.data.command, "/mcp__github__pr", text);
+    assert.equal(held.data.delivered, false, text);
+  }
+  const withArgs = await send(client, "/github:pr (MCP) 123");
+  assert.match(withArgs.text, /command "\/mcp__github__pr", args "123";/, "the display marker is not part of the args");
+  assert.equal((await send(client, "/github:other 1")).data.delivered, true, "a name no listed prompt has is a plain message");
+  assert.deepEqual(client.state.sent.map((s) => s.text), ["/github:other 1"]);
 });

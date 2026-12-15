@@ -100,11 +100,15 @@ import {
   compactionNote,
   confirmText,
   describeCommands,
+  exactCommand,
   filterCommands,
   findCommand,
+  leadingCommand,
   listText,
+  mcpPromptCommand,
   prepareCommandArgs,
   runRisk,
+  scopedCommands,
   splitCommand,
   withoutRepeatAfterCompaction,
 } from "./slash.mjs";
@@ -1452,11 +1456,20 @@ function startConfirmText(choice, where, prompt, guard) {
 // `workspace` the chat gets a workspace of its own, as Paseo's New chat does; with one it opens in that
 // workspace as another tab, in its folder, and Paseo keeps the workspace's name. A chat whose mode is
 // not known to keep the agent asking (bypassPermissions, full-access, or a runtime without modes)
-// starts only with a confirmation God Mode issued for exactly this request on this Mac.
+// starts only with a confirmation God Mode issued for exactly this request on this Mac. A task that
+// begins with "/name" could run as a slash command in the new chat, whose commands cannot be read
+// before it exists, so it starts nothing (see slashCommandHold).
 export async function startChatOn(client, { project, workspace, prompt: asked, provider, model, thinking, mode, defaults = {}, confirmation, secret, now = Date.now() } = {}) {
   // The task without hidden characters, so the agent gets exactly what a confirmation reads out.
   const prompt = withoutHidden(asked);
   if (!prompt.trim()) return { invalid: "prompt has no visible text: ask the user for the task." };
+  const lead = leadingCommand(prompt);
+  if (lead) {
+    return {
+      text: `Nothing started: the task begins with /${lead.name}, which the new chat's agent could run as a slash command, and start_chat sends none. If the user meant the command, start the chat with a task in words that do not begin with "/", then run it there with run_slash_command. If it is just how their sentence begins, start it with the sentence reworded so it does not begin with "/".`,
+      data: { outcome: "use_run_slash_command", delivered: false, command: `/${lead.name}` },
+    };
+  }
   let place;
   if (workspace) {
     const picked = await pickWorkspace(client, workspace, project);
@@ -1555,6 +1568,9 @@ export async function sendMessageOn(client, { chat, text, ifBusy, ifArchived } =
       data: { ...ids, outcome: "archived", delivered: false, same_title: namesakes.map((c) => chatData(c)) },
     };
   }
+  // After the namesake check, so a command meant for the active namesake still asks which chat.
+  const held = await slashCommandHold(client, target, text, ids);
+  if (held) return held;
   const busy = isRunning(target);
   if (busy && !ifBusy) {
     return {
@@ -1922,7 +1938,44 @@ export async function setChatModelOn(client, { chat, model, thinking } = {}) {
 async function chatCommands(client, chat) {
   const payload = await client.listCommands({ agentId: chat.id });
   if (payload?.error) return { error: String(payload.error) };
-  return { catalog: describeCommands(chat.provider, payload?.commands ?? []) };
+  return { catalog: describeCommands(chat.provider, payload?.commands ?? []), count: payload?.commands?.length ?? 0 };
+}
+
+// send_message's text goes to the chat the way a command does, so a message whose first word is a
+// command of the chat ("/compact", "  /model opus") would run it without run_slash_command's checks.
+// Such a message is not sent: a command God Mode refuses comes back unavailable with why, any other
+// as use_run_slash_command; so does a bare name of a plugin's command (/dnd for dm:dnd). When the
+// chat's commands cannot be read (archived, Paseo cannot list them or lists none, whatever its
+// agent), nothing that begins with "/name" is sent. Null: the text is a plain message.
+async function slashCommandHold(client, target, text, ids) {
+  const lead = leadingCommand(text);
+  if (!lead) return null;
+  const title = namedChat(target);
+  const notSent = (outcome, say, extra) => ({ text: `Not sent: ${say}`, data: { ...ids, outcome, delivered: false, ...extra } });
+  const unknown = (why) =>
+    notSent(
+      "unavailable",
+      `the message begins with /${lead.name}, which ${title} may run as a slash command, and ${why} If it is just how the user's sentence begins, send it reworded so it does not begin with "/".`,
+      { command: `/${lead.name}`, reason: why },
+    );
+  if (target.archived) return unknown("it is archived, so its commands cannot be read.");
+  const listed = await chatCommands(client, target);
+  if (listed.error) return unknown(`Paseo could not list its commands (${truncate(listed.error, 200)}).`);
+  if (!listed.count) return unknown("Paseo listed no commands for it, so they cannot be checked.");
+  const scoped = scopedCommands(listed.catalog, lead.name);
+  const entry = exactCommand(listed.catalog, lead.name) ?? (scoped.length === 1 ? scoped[0] : null) ?? mcpPromptCommand(listed.catalog, lead.name);
+  if (!entry && !scoped.length) return null;
+  // Several plugins' commands with that name: run_slash_command asks which one.
+  const command = entry ? `/${entry.name}` : `/${lead.name}`;
+  if (entry && !entry.available) return notSent("unavailable", `the message is the slash command ${command}, which cannot run in ${title} from here. ${entry.reason}`, { command, reason: entry.reason });
+  const rest = lead.args.replace(/^\(MCP\)\s*/, "");
+  const quoted = rest.length <= 200 && !/[\r\n"]/.test(rest);
+  const args = !rest ? "" : quoted ? `, args "${rest}"` : " and the rest of the message as args";
+  return notSent(
+    "use_run_slash_command",
+    `the message is the slash command ${command} of ${title}, and only run_slash_command sends commands. Call run_slash_command with this chat, command "${command}"${args}; it may ask the user to confirm first.`,
+    { command },
+  );
 }
 
 export async function listSlashCommands(target, args = {}) {

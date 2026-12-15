@@ -42,6 +42,7 @@ test("accelerators become a key code and modifier flags", () => {
   assert.equal(parseHotkey("v"), null, "a bare letter would type into the focused app");
   assert.equal(parseHotkey("hyper+v"), null);
   assert.equal(parseHotkey(""), null);
+  for (const name of ["cmd+constructor", "cmd+__proto__", "constructor+v", "__proto__+v"]) assert.equal(parseHotkey(name), null, name);
 });
 
 test("the key press script posts key down and up with the flags", () => {

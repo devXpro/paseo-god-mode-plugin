@@ -17,7 +17,7 @@
 //   back to interrupting when the provider refuses to steer a command), so God Mode holds it unless
 //   the user says to interrupt.
 
-import { normalize, oneLine, resolve, truncate } from "./text.mjs";
+import { normalize, oneLine, resolve, truncate, withoutHidden } from "./text.mjs";
 
 export const MAX_ARGS = 2000;
 const RISK_ORDER = ["low", "outward", "disruptive", "destructive"];
@@ -30,6 +30,9 @@ const known = (risk, effect, extra = {}) => ({ risk, effect, ...extra });
 // A command God Mode does not run, with why and what to use instead.
 const blocked = (reason) => ({ blocked: reason });
 const each = (list, policy) => Object.fromEntries(list.map((name) => [name, policy]));
+// What one of the tables below says about a name. The name comes from a message or a chat's list,
+// so only the table's own keys count: "/constructor" or "/__proto__" is a word, not Object.prototype.
+const own = (table, name) => (Object.hasOwn(table, name) ? table[name] : undefined);
 
 const SESSION = "It changes this chat's session settings behind Paseo's back; change them in Paseo on the computer.";
 const MODEL = "It switches this chat's model or effort behind Paseo's back; change it in Paseo on the computer.";
@@ -225,7 +228,7 @@ const ADAPTERS = {
 // The adapter of a chat's provider. Other providers are listed through Paseo but not run: how each
 // one turns "/name" into a command through Paseo has not been verified.
 export function adapterFor(provider) {
-  const adapter = ADAPTERS[provider];
+  const adapter = own(ADAPTERS, provider);
   if (adapter) return adapter;
   const label = provider ? String(provider) : "this agent";
   return {
@@ -248,7 +251,7 @@ function entryOf(adapter, item) {
   const name = item.name;
   const hint = String(item.argumentHint ?? "").trim();
   const description = String(item.description ?? "").trim();
-  const policy = adapter.own(item) ?? adapter.known[name] ?? { source: "unclassified", effect: `A command this God Mode version does not know: ${description}` };
+  const policy = adapter.own(item) ?? own(adapter.known, name) ?? { source: "unclassified", effect: `A command this God Mode version does not know: ${description}` };
   const source = policy.source ?? "built_in";
   const reason = !adapter.runs ? "God Mode does not run this agent's commands (not verified)." : policy.blocked ?? null;
   const risk = reason ? null : policy.risk ?? "unknown";
@@ -295,8 +298,8 @@ function missingEntry(name, reason) {
 }
 
 function missingReason(adapter, name) {
-  if (adapter.notHere[name]) return adapter.notHere[name];
-  const policy = adapter.known[name];
+  if (own(adapter.notHere, name)) return own(adapter.notHere, name);
+  const policy = own(adapter.known, name);
   if (policy?.blocked) return policy.blocked;
   if (policy) return `${adapter.label} does not offer /${name} in this chat right now.`;
   return null;
@@ -321,7 +324,7 @@ export function describeCommands(provider, listed) {
     runs: adapter.runs,
     ...(adapter.reason ? { reason: adapter.reason } : {}),
     entries: [...entries, ...missing],
-    alias: (name) => adapter.aliases[name] ?? null,
+    alias: (name) => own(adapter.aliases, name) ?? null,
     missing: (name) => (adapter.runs ? missingReason(adapter, name) : null),
   };
 }
@@ -362,18 +365,55 @@ export function splitCommand(command, args) {
   return { name: text.slice(0, space), args: text.slice(space + 1) };
 }
 
-// The command the user meant: an exact name (ignoring case and the slash), a name the provider has
-// but this chat does not list (so the answer can say why), or the best words of name and
+// The command a message would run if the chat took it as one: its first word, after any spaces and
+// hidden characters, when that word is "/name" ("/heapdump", "  /model opus", "​/logout"). A
+// first word with a further slash is a path (/Users/me/log.txt, /tmp/), never a command's name.
+export function leadingCommand(text) {
+  const found = /^\s*\/+([^\s/]+)(?:\s+([\s\S]*))?$/.exec(withoutHidden(text));
+  return found ? { name: found[1], args: (found[2] ?? "").trim() } : null;
+}
+
+// The command a name is, without guessing: the chat's own (ignoring case and the slash), one it
+// lists under another name, or one the provider has but this chat does not list (so the answer can
+// say why). Otherwise null.
+export function exactCommand(catalog, query) {
+  const name = String(query ?? "").trim().replace(/^\/+/, "").toLowerCase();
+  if (!name) return null;
+  const exact = catalog.entries.find((e) => e.name.toLowerCase() === name);
+  if (exact) return exact;
+  const aliased = catalog.alias(name) && catalog.entries.find((e) => e.name === catalog.alias(name));
+  if (aliased) return aliased;
+  const reason = catalog.missing(name);
+  return reason ? missingEntry(name, reason) : null;
+}
+
+// The plugin commands a bare name may stand for: dnd for dm:dnd. Claude Code may take the name without
+// its plugin's prefix when no other command has it, so a message that begins with /dnd is not sent.
+export function scopedCommands(catalog, query) {
+  const name = String(query ?? "").trim().replace(/^\/+/, "").toLowerCase();
+  return name ? catalog.entries.filter((e) => e.name.toLowerCase().endsWith(`:${name}`)) : [];
+}
+
+// An MCP prompt Paseo lists as mcp__server__prompt, which Claude Code may also take as "/server:prompt"
+// (its display form, which the user's menu shows with "(MCP)"). Such a message is that command.
+export function mcpPromptCommand(catalog, query) {
+  const name = String(query ?? "").trim().replace(/^\/+/, "").toLowerCase();
+  if (!name) return null;
+  return (
+    catalog.entries.find((e) => {
+      const found = /^mcp__(.+?)__(.+)$/.exec(e.name);
+      return found && `${found[1]}:${found[2]}`.toLowerCase() === name;
+    }) ?? null
+  );
+}
+
+// The command the user meant: an exact name (see exactCommand), or the best words of name and
 // description. Otherwise up to three candidates, runnable ones first.
 export function findCommand(catalog, query) {
   const name = String(query ?? "").trim().replace(/^\/+/, "").toLowerCase();
   if (!name) return { candidates: [] };
-  const exact = catalog.entries.find((e) => e.name.toLowerCase() === name);
+  const exact = exactCommand(catalog, name);
   if (exact) return { match: exact };
-  const aliased = catalog.alias(name) && catalog.entries.find((e) => e.name === catalog.alias(name));
-  if (aliased) return { match: aliased };
-  const reason = catalog.missing(name);
-  if (reason) return { match: missingEntry(name, reason) };
   // Names only: matching descriptions offers commands that merely mention a word of the query.
   const found = resolve(catalog.entries, name, { id: (e) => e.name.toLowerCase(), text: (e) => e.name.replaceAll(/[-_:]/g, " ") });
   if (found.match) return { match: found.match };

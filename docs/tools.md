@@ -24,8 +24,8 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
 | `show_images` | read | `chat`, `turn`, `image`, `count` | The pictures and screenshots in a chat, shown on the user's screen in a widget and, where the app allows, given to the model. |
 | `search_messages` | read | `query`*, `project`, `chat`, `include_archived`, `scan`, `limit`, `offset` | Where something was said, across the most recent chats or in one, newest first (`offset` reads one chat's older matches); each match with the `message_id` that `read_message` reads it whole by. |
 | `list_models` | read | `provider` | The agent runtimes Paseo can start (Claude, Codex…), each with its models, their thinking levels and its permission modes, from Paseo's own catalog. |
-| `start_chat` | write | `prompt`*, `project`, `workspace`, `provider`, `model`, `thinking`, `mode`, `confirmation` | Start one new chat with the task as its first message, like New chat, in a project (with a workspace of its own) or as another tab of a workspace that exists, on the runtime and model asked for, checked against Paseo's catalog first. A project or a workspace is given. A mode without permission prompts asks first (Models, under [Conventions](#conventions)). |
-| `send_message` | write | `chat`*, `text`*, `if_busy` (steer, interrupt), `if_archived` (restore) | Send one message to an existing chat. |
+| `start_chat` | write | `prompt`*, `project`, `workspace`, `provider`, `model`, `thinking`, `mode`, `confirmation` | Start one new chat with the task as its first message, like New chat, in a project (with a workspace of its own) or as another tab of a workspace that exists, on the runtime and model asked for, checked against Paseo's catalog first. A project or a workspace is given. A mode without permission prompts asks first (Models, under [Conventions](#conventions)). A task that begins with `/name` starts nothing (`use_run_slash_command`). |
+| `send_message` | write | `chat`*, `text`*, `if_busy` (steer, interrupt), `if_archived` (restore) | Send one message to an existing chat. Text that begins with one of the chat's commands is not sent: `use_run_slash_command`, or `unavailable` for one God Mode refuses or when the chat's commands cannot be read. |
 | `read_approval` | read | `chat`* | Everything a chat waits on, in full: a request that asks questions comes with every question and its numbered options, the recommended one marked. A plan, or a command longer than its line, comes whole (`text`), up to 6000 characters. |
 | `answer_approval` | write | `chat`*, `decision`* (allow, deny), `request` | Allow or deny the request the user heard, by its id (`[request …]`); without a waiting id nothing is answered (`needs_request`, `request_changed`) and what waits now comes back. A request that asks questions takes `answer_questions`. |
 | `answer_questions` | write | `chat`*, `request`*, `answers`* (`question`, `options`, `text`) | Send the user's answers to the questions a chat asks (Claude's AskUserQuestion, Codex's questions), the way Paseo's question form does. |
@@ -39,7 +39,7 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
 | `run_slash_command` | write, open world | `chat`*, `command`*, `args`, `if_busy` (interrupt), `confirmation` | Run one of a chat's slash commands (`/compact`, `/code-review`, your own); anything above low risk asks first, a working chat waits for the user's word. See [slash-commands.md](slash-commands.md). |
 | `plugin_read` | read | `plugin`, `operation`, `args`, `offset` | What the user's Paseo plugins offer, and one of their reads. See [plugin-tools.md](plugin-tools.md). |
 | `plugin_action` | write, open world | `plugin`*, `operation`*, `args`, `confirmation` | One action of a plugin; anything above low risk asks first. See [plugin-tools.md](plugin-tools.md). |
-| `get_logs` | read | `limit`, `errors_only`, `tool` | God Mode's own call log, for troubleshooting: recent calls with timing, outcome and errors, from `~/.paseo/god-mode/calls.jsonl` on the Mac; it does not need Paseo. |
+| `get_logs` | read | `limit` (1 to 100, default 20), `errors_only`, `tool` | God Mode's own call log, for troubleshooting: recent calls with timing, outcome and errors, from `~/.paseo/god-mode/calls.jsonl` on the Mac; it does not need Paseo. Confirmations and values under names that look secret are logged as `[redacted]`. |
 
 ## Conventions
 
@@ -239,6 +239,9 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   has (most likely its continuation, and the id kept from before) answers `archived` with
   `delivered: false` and the active chats in `same_title`; `if_archived: "restore"` sends it anyway
   and brings the archived chat back. Any other archived chat gets the message, which restores it.
+  Neither `start_chat` nor `send_message` sends a slash command: a message that begins with one of
+  the chat's commands answers `use_run_slash_command` (or `unavailable` for one God Mode refuses), and
+  a task that begins with `/name` starts no chat ([slash-commands.md](slash-commands.md#not-through-a-message)).
 - **No waiting.** `start_chat`, `send_message`, `answer_questions` and `run_slash_command` return as
   soon as the message arrived, with `outcome: "not_waiting"` and `delivered: true`, and the text says
   to check later with `read_chat`. They never report what the agent did next.
