@@ -159,7 +159,7 @@ export function settleChat(chats, query, { read = false } = {}) {
 export function choiceLine(chat, now = Date.now()) {
   const workspace = String(chat.workspace ?? "").trim();
   const tells = !rowTitleOf(chat) && workspace !== "" && ![normalize(chat.title), normalize(chat.project)].includes(normalize(workspace));
-  const where = tells ? `${chat.project}, workspace "${truncate(workspace, 70)}"` : chat.project;
+  const where = tells ? `${oneLine(chat.project)}, workspace "${truncate(oneLine(workspace), 70)}"` : oneLine(chat.project);
   return `${chatName(chat)} (${where}): ${chatState(chat)}${chat.archived ? ", archived" : ""}, ${ago(chat.updatedAt, now)} [id ${chat.id}]`;
 }
 
@@ -229,22 +229,80 @@ export function truncate(value, max) {
 }
 
 // A turn's visible text: the final message matters most, so messages are kept
-// from the last one backwards while they fit, and an earlier cut is marked.
-// Empty messages (a cancelled turn leaves one) are skipped.
-export function latestFirstWithin(messages, max) {
+// from the last one backwards while they fit. Empty messages (a cancelled turn leaves one) are
+// skipped. { text, omitted }: how many earlier messages were left out is counted here, never read
+// back from the text, which the agent writes. lineCost: what quoting adds to each line (quoted's
+// indent and "> "), counted in max so that the quoted text fits it too.
+export function latestFirst(messages, max, { lineCost = 0 } = {}) {
   const texts = messages.map((m) => String(m ?? "").trim()).filter(Boolean);
+  const size = (text) => text.length + lineCost * text.split(LINE_BREAK).length;
   const kept = [];
   let used = 0;
   for (let i = texts.length - 1; i >= 0; i -= 1) {
-    if (used + texts[i].length > max) {
-      if (kept.length === 0) kept.push(truncate(texts[i], max));
+    if (used + size(texts[i]) > max) {
+      if (kept.length === 0) kept.push(truncateQuoted(texts[i], max, size));
       break;
     }
     kept.unshift(texts[i]);
-    used += texts[i].length + 2;
+    used += size(texts[i]) + 2 + lineCost;
   }
-  const omitted = texts.length - kept.length;
-  return [omitted > 0 ? `(${omitted} earlier message(s) omitted)` : null, ...kept].filter(Boolean).join("\n\n");
+  return { text: kept.join("\n\n"), omitted: texts.length - kept.length };
+}
+
+// The start of a text cut so that it fits max once quoted: each pass cuts by what the last one overran.
+function truncateQuoted(text, max, size) {
+  let room = max;
+  let cut = truncate(text, room);
+  while (size(cut) > max + 2 && room > 1) {
+    room = Math.max(1, room - (size(cut) - max));
+    cut = truncate(text, room);
+  }
+  return cut;
+}
+
+// The same as one text, an earlier cut marked.
+export function latestFirstWithin(messages, max) {
+  const { text, omitted } = latestFirst(messages, max);
+  return [omitted > 0 ? `(${omitted} earlier message(s) omitted)` : null, text].filter(Boolean).join("\n\n");
+}
+
+// ---- Words from a chat ------------------------------------------------------------------------
+// What a chat said, ran and was asked holds other people's words: its agent's, and whatever the
+// agent read (web pages, issues, files, command output). In a text God Mode writes, they must never
+// pass for its own lines ("Turn 1 of 3…", "User asked:", "Cut: …") or its ids in brackets: a short
+// piece stays on one line, and every further line of a longer one starts with "> ".
+
+// Every way a line can end, Unicode's too: a model may read any of them as a new line.
+const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
+// Control characters other than tabs and line breaks (a terminal's colour codes, a backspace), and
+// the marks that reorder or hide text from a person reading the log: bidi controls, soft hyphens,
+// zero-width and invisible characters, tag characters, and the variation selectors of the supplement
+// block, which can carry a hidden text. Joiners stay, for emoji and scripts that need them.
+const HIDDEN = /[\u0000-\u0008\u000e-\u001b\u001f\u007f-\u0084\u0086-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+// The brackets God Mode puts ids in ([id …], [message_id …], [confirmation …]…): in a chat's words
+// they open with "(" instead, so a written one is never taken for God Mode's own. Spaces and joiners
+// between the bracket and the word count as nothing.
+const OWN_BRACKET = /\[(?=[\s\u200c\u200d]*(?:id|workspace|message_id|request|confirmation)\b)/gi;
+
+// A text without those hidden characters, its lines kept.
+export const withoutHidden = (text) => String(text ?? "").replace(HIDDEN, "");
+
+const chatLines = (text) => withoutHidden(text).split(LINE_BREAK);
+
+// A short piece of a chat's words (a title, a step, a request) on one line. The brackets are
+// checked once the lines are joined, since joining can make one.
+export function oneLine(text) {
+  return chatLines(text).join(" ").replace(/\s+/g, " ").trim().replace(OWN_BRACKET, "(");
+}
+
+// A longer piece after God Mode's label on the same line ("Agent replied: …"): its first line stays
+// there and every further line starts with `indent` and "> ". `all` quotes the first line too, for a
+// piece on lines of its own.
+export function quoted(text, indent = "", { all = false } = {}) {
+  return chatLines(text)
+    .map((line) => line.replace(OWN_BRACKET, "("))
+    .map((line, i) => (i === 0 && !all ? line : `${indent}> ${line}`).trimEnd())
+    .join("\n");
 }
 
 // Paseo stores ISO 8601 UTC; this keeps every timestamp in one explicit form.
@@ -257,7 +315,7 @@ export function toIso(value) {
 // A short excerpt around the first place the query occurs: the whole phrase
 // if present, else its longest word. Falls back to the start of the text.
 export function snippet(text, query, radius = 80) {
-  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  const flat = oneLine(text);
   const haystack = flat.toLowerCase().replaceAll("ё", "е");
   const phrase = String(query ?? "").toLowerCase().replaceAll("ё", "е").trim();
   const longest = words(phrase).sort((a, b) => b.length - a.length)[0] ?? "";
@@ -364,10 +422,11 @@ export function chatState(chat) {
   if (chat.permissions.length > 0) {
     const first = chat.permissions[0];
     const what = first.kind === "question" ? "an answer" : "approval";
-    const line = describePermission(first, 80);
+    // The agent writes the request: on one line here.
+    const line = oneLine(describePermission(first, 80));
     // The id answer_approval takes, only where this line is all of the request and the only one: a
     // request the user heard in part, or one of several, is read with read_approval first.
-    const whole = first.kind !== "question" && chat.permissions.length === 1 && line === describePermission(first, Infinity);
+    const whole = first.kind !== "question" && chat.permissions.length === 1 && line === oneLine(describePermission(first, Infinity));
     return `waiting for ${what}: ${line}${whole ? ` [request ${first.id}]` : ""}`;
   }
   const helpers = chat.subagentsRunning > 0 ? `${chat.subagentsRunning} subagent(s) working` : null;
@@ -388,7 +447,8 @@ function rowTitleOf(chat) {
 
 // What Paseo's sidebar calls a chat, the name to say: its row's title when the chat is alone in the
 // row (often a summary Paseo wrote of it), else the chat's own title, the start of its first message.
-export const chatName = (chat) => truncate(rowTitleOf(chat) ?? chat.title, 70);
+// On one line: a title can be anything a rename or a summary made of the chat.
+export const chatName = (chat) => truncate(oneLine(rowTitleOf(chat) ?? chat.title), 70);
 
 // A chat named in a sentence, with its id for the next call: "Fleet map [id 9f1c…]".
 export const namedChat = (chat) => `${chatName(chat)} [id ${chat.id}]`;
@@ -404,7 +464,7 @@ export function chatRuntime(chat) {
 export function chatLine(chat, now = Date.now()) {
   const archived = chat.archived ? ", archived" : "";
   const runtime = chatRuntime(chat);
-  return `${chatName(chat)} (${chat.project}): ${chatState(chat)}${archived}, ${ago(chat.updatedAt, now)}${runtime ? `, ${runtime}` : ""} [id ${chat.id}]`;
+  return `${chatName(chat)} (${oneLine(chat.project)}): ${chatState(chat)}${archived}, ${ago(chat.updatedAt, now)}${runtime ? `, ${runtime}` : ""} [id ${chat.id}]`;
 }
 
 // The structured form of one tool call. With where it starts in the timeline (`seq`) it also says
@@ -476,7 +536,7 @@ export function pinnedData(row, now = Date.now()) {
 // A pinned row in words: its name as the sidebar shows it, its project, and what its chats do, each
 // with its id. The row's own id where no chat stands for it, or when the question is which row.
 export function pinnedLine(row, now = Date.now(), { workspaceId = false } = {}) {
-  const head = `${truncate(row.name, 70)} (${row.project})${workspaceId || row.chats.length === 0 ? ` [workspace ${row.id}]` : ""}`;
+  const head = `${truncate(oneLine(row.name), 70)} (${oneLine(row.project)})${workspaceId || row.chats.length === 0 ? ` [workspace ${row.id}]` : ""}`;
   if (row.chats.length === 0) return `${head}: no active chat`;
   if (row.chats.length === 1) {
     const [chat] = row.chats;
@@ -534,9 +594,11 @@ const PIN_DONE = new Set(["pinned", "unpinned"]);
 // the other chats of its row along. chat is the chat the user named, if they named one; row is null
 // when the chat has no row to pin: it is archived, or Paseo shows no row for it.
 export function pinResult({ action, outcome, row = null, chat = null, now = Date.now() }) {
-  const named = chat ? `${chatName(chat)} (${chat.project}) [id ${chat.id}]` : `${truncate(row.name, 70)} (${row.project}) [workspace ${row.id}]`;
-  // The row's own name, where the chat goes by another: what the sidebar shows.
-  const rowName = row && chat && ![chatName(chat), chat.title, chat.project].map(normalize).includes(normalize(truncate(row.name, 70))) ? ` "${truncate(row.name, 70)}"` : "";
+  const named = chat ? `${chatName(chat)} (${oneLine(chat.project)}) [id ${chat.id}]` : `${truncate(oneLine(row.name), 70)} (${oneLine(row.project)}) [workspace ${row.id}]`;
+  // The row's own name, where the chat goes by another: what the sidebar shows. A row's name is often
+  // a summary Paseo wrote of its chat: on one line, like every chat's words.
+  const shownRow = row ? truncate(oneLine(row.name), 70) : "";
+  const rowName = row && chat && ![chatName(chat), chat.title, chat.project].map(normalize).includes(normalize(shownRow)) ? ` "${shownRow}"` : "";
   const others = row ? row.chats.filter((c) => c.id !== chat?.id) : [];
   const titles = others.map(namedChat).join("; ");
   let holds = "";
@@ -649,16 +711,17 @@ function renameFields({ outcome, oldName, shown, error }) {
   };
 }
 
-const renameFailure = (error, shown) => (shown === null ? `Not confirmed: ${error}. Whether it took effect is unknown: never say it did.` : `Not renamed: ${error}. Paseo shows "${truncate(shown, 70)}" now.`);
+const renameFailure = (error, shown) => (shown === null ? `Not confirmed: ${error}. Whether it took effect is unknown: never say it did.` : `Not renamed: ${error}. Paseo shows "${truncate(oneLine(shown), 70)}" now.`);
 
 // rename_chat's answer. shown is the name Paseo shows after the request, null when it could not be read.
 export function chatRenameResult({ outcome, chat, name, shown = chat.title, error = null }) {
-  const old = truncate(chat.title, 70);
-  const row = chat.workspace && chat.workspace !== name ? ` Its row in the sidebar keeps the name "${truncate(chat.workspace, 70)}": that is the workspace's name, and rename_workspace changes it.` : "";
+  const old = truncate(oneLine(chat.title), 70);
+  const project = oneLine(chat.project);
+  const row = chat.workspace && chat.workspace !== name ? ` Its row in the sidebar keeps the name "${truncate(oneLine(chat.workspace), 70)}": that is the workspace's name, and rename_workspace changes it.` : "";
   const text = {
-    renamed: `Renamed the chat "${old}" to "${truncate(shown, 70)}" (${chat.project}) [id ${chat.id}]. Paseo shows the new name now.${row}`,
-    unchanged: `The chat is already named "${old}" (${chat.project}) [id ${chat.id}]; nothing changed.`,
-    archived: `Nothing changed: "${old}" (${chat.project}) [id ${chat.id}] is archived. Tell the user.`,
+    renamed: `Renamed the chat "${old}" to "${truncate(oneLine(shown), 70)}" (${project}) [id ${chat.id}]. Paseo shows the new name now.${row}`,
+    unchanged: `The chat is already named "${old}" (${project}) [id ${chat.id}]; nothing changed.`,
+    archived: `Nothing changed: "${old}" (${project}) [id ${chat.id}] is archived. Tell the user.`,
     error: renameFailure(error, shown),
   }[outcome];
   return {
@@ -677,7 +740,7 @@ export function chatRenameResult({ outcome, chat, name, shown = chat.title, erro
 // rename_workspace's answer. after is the row as Paseo shows it after the request, null when it could
 // not be read. Its pin and its chats come from that same reading.
 export function workspaceRenameResult({ outcome, row, name, after = null, error = null, now = Date.now() }) {
-  const old = truncate(row.name, 70);
+  const old = truncate(oneLine(row.name), 70);
   const shown = after?.name ?? null;
   const kept = [
     row.pinnedAt && after?.pinnedAt ? " It stays pinned, and the Pinned section shows the new name." : "",
@@ -685,8 +748,8 @@ export function workspaceRenameResult({ outcome, row, name, after = null, error 
     after?.chats.length > 1 ? ` Its ${after.chats.length} chats keep their own names.` : "",
   ].join("");
   const text = {
-    renamed: `Renamed the workspace "${old}" to "${truncate(name, 70)}" (${row.project}) [workspace ${row.id}]. Paseo's sidebar shows the new name now.${kept}`,
-    unchanged: `The workspace is already named "${old}" (${row.project}) [workspace ${row.id}]; nothing changed.`,
+    renamed: `Renamed the workspace "${old}" to "${truncate(oneLine(name), 70)}" (${oneLine(row.project)}) [workspace ${row.id}]. Paseo's sidebar shows the new name now.${kept}`,
+    unchanged: `The workspace is already named "${old}" (${oneLine(row.project)}) [workspace ${row.id}]; nothing changed.`,
     error: renameFailure(error, shown),
   }[outcome];
   return {
@@ -775,7 +838,7 @@ export function imageTarget(source, cwd) {
 // How an image is named aloud: the agent's alt text when it gave one, else "image N".
 export function imageName(image) {
   const alt = String(image.alt ?? "").trim();
-  return alt && !/^image$/i.test(alt) ? truncate(alt, 60) : `image ${image.n}`;
+  return alt && !/^image$/i.test(alt) ? truncate(oneLine(alt), 60) : `image ${image.n}`;
 }
 
 // What read_chat says about a turn's images, and the structured form of each.
@@ -804,7 +867,7 @@ const SKIP_REASONS = {
 // show_images in words to be spoken: which chat (with its id), which turn, what is on the screen and
 // what could not be shown. Never paths.
 export function imagesText({ chat, turn, found, shown, skipped }) {
-  const where = `${chatName(chat)} (${chat.project}) [id ${chat.id}]`;
+  const where = `${chatName(chat)} (${oneLine(chat.project)}) [id ${chat.id}]`;
   if (found === 0) return `No images in ${turn ? `turn ${turn} of ` : "the latest turns of "}${where}.`;
   const lines = [];
   if (shown.length > 0) {
@@ -1019,18 +1082,19 @@ function unlistedLine({ offset, next_offset: next, subagents, subagents_running:
 export function activityText(activity) {
   const { chat } = activity;
   const on = chat.model ? ` on ${chat.model}${chat.thinking ? `, ${chat.thinking} effort,` : ""}` : "";
-  const named = `${chat.name} (${chat.project}) [id ${chat.id}]${on}`;
+  const named = `${oneLine(chat.name)} (${oneLine(chat.project)}) [id ${chat.id}]${on}`;
   const head = activity.working
-    ? `${named} is working${activity.turn_elapsed ? `, ${activity.turn_elapsed} into the turn` : ""}${activity.current_step ? `: ${activity.current_step}` : ""}.`
+    ? `${named} is working${activity.turn_elapsed ? `, ${activity.turn_elapsed} into the turn` : ""}${activity.current_step ? `: ${oneLine(activity.current_step)}` : ""}.`
     : `${named} is not working now: ${chat.state}, ${chat.updated_ago}.`;
   const context = contextLine(chat.context);
   const isCut = (s) => s.result && (s.result_truncated || s.result.trim().length > RESULT_SPOKEN);
   // Before the list, so it stays when the answer is cut to max_chars.
   const cut = activity.subagents.some(isCut) ? "Results are cut here: read_message with the message_id on a subagent's line reads its whole final message." : null;
+  // A subagent's title, task, step and result are its words: each on one line.
   const lines = activity.subagents.map((s) =>
     s.status === "running"
-      ? `- ${s.title} (${runtimeLabel(s)}) "${truncate(s.task, 80)}": running for ${s.elapsed}${s.current_step ? `, now ${s.current_step}` : ""}.`
-      : `- ${s.title} (${runtimeLabel(s)}) "${truncate(s.task, 80)}": ${s.status} after ${s.elapsed}${s.result ? `. Result: ${truncate(s.result, RESULT_SPOKEN)}` : "."}${isCut(s) ? ` [message_id ${s.result_id}]` : ""}`,
+      ? `- ${oneLine(s.title)} (${runtimeLabel(s)}) "${truncate(oneLine(s.task), 80)}": running for ${s.elapsed}${s.current_step ? `, now ${oneLine(s.current_step)}` : ""}.`
+      : `- ${oneLine(s.title)} (${runtimeLabel(s)}) "${truncate(oneLine(s.task), 80)}": ${oneLine(s.status)} after ${s.elapsed}${s.result ? `. Result: ${truncate(oneLine(s.result), RESULT_SPOKEN)}` : "."}${isCut(s) ? ` [message_id ${s.result_id}]` : ""}`,
   );
   return [head, context, cut, unlistedLine(activity), ...lines].filter(Boolean).join("\n");
 }
@@ -1151,8 +1215,8 @@ export function messageText({ chatLine, found, mode, window, size, asked = 0 }) 
   const who = {
     user: "The user's message",
     thinking: "The agent's thinking",
-    call: `The tool call ${found.name}`,
-    subagent: `The last message of subagent "${found.title}"`,
+    call: `The tool call ${oneLine(found.name)}`,
+    subagent: `The last message of subagent "${oneLine(found.title)}"`,
   }[found.role] ?? (found.number === 1 ? "The agent's last message" : `The agent's message ${found.number}${found.count ? ` of ${found.count}` : ""} counted from the last`);
   const shown = window.end - window.start;
   const edge = mode === "head" ? ", the start" : mode === "tail" ? ", the end" : "";
@@ -1167,10 +1231,12 @@ export function messageText({ chatLine, found, mode, window, size, asked = 0 }) 
     const before = partBefore(window, size);
     around.push(`${window.start} characters come before: message_id ${found.id}, mode full, offset ${before.offset} and size ${before.size} read the part just before this one.`);
   }
-  const images = (found.images ?? []).length ? ["", imageHint(found.turn, found.images.length)] : [];
+  const images = (found.images ?? []).length ? [imageHint(found.turn, found.images.length)] : [];
   // A subagent's message belongs to the subagent, not to a turn of the chat.
   const where = found.turn === undefined ? "" : `, turn ${found.turn} of ${found.total} counted from the latest`;
-  return [chatLine, `${who}${where}: ${range}`, ...around, ...(shown > 0 ? ["", window.text] : []), ...images].join("\n");
+  // The part itself comes last, after an empty line, exactly as the chat has it: everything after
+  // that line is the message's text, whatever it looks like.
+  return [chatLine, `${who}${where}: ${range}`, ...around, ...images, ...(shown > 0 ? ["", window.text] : [])].join("\n");
 }
 
 // ---- Macs ---------------------------------------------------------------------------------------

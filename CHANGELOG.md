@@ -6,6 +6,42 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [Unreleased]
+
+### Security
+
+- **What chats say is marked as other people's words.** `read_chat` in every view, `read_message`,
+  `read_activity`, `search_messages`, `read_approval`, `list_slash_commands`, `answer_approval` when it
+  gives back what waits and `answer_questions` when it gives back the questions start with the
+  plugins' untrusted note and carry `untrusted: true`.
+  Until now only plugin answers did, though a chat holds its agent's words and whatever the agent read:
+  web pages, issues, command output. In the text, those words no longer pass for God Mode's own lines
+  ("Turn 1 of 3…", "User asked:", "Cut: …") or its ids: a short piece stays on one line, every
+  further line of a longer one starts with `> `, a bracket that opens like `[id`, `[message_id` or
+  `[confirmation` opens with `(`, and `read_message` gives its page exactly, last, after an empty
+  line. Chat names and pending requests stay on one line in `overview`, `list_chats`, the other lists
+  and the write answers too. `structuredContent` keeps the words as written.
+- **The omitted-message count is counted, not read back.** `omitted_messages` and `omitted_thoughts`
+  came from parsing the cut text, so an agent message that began with "(7 earlier message(s)
+  omitted)" changed the count; they now come from the turn itself.
+- **A new chat without permission prompts asks first.** `start_chat` in `bypassPermissions`,
+  `full-access` or any mode Paseo marks dangerous or unattended, or in a mode nothing says asks (a
+  runtime without modes, a custom runtime's unmarked mode), answers `needs_confirmation` with
+  `confirm_text` and a confirmation signed for the whole request: the Mac, the folder and workspace,
+  the task, runtime, model, thinking level and mode, for two minutes. Only the same call with it, after
+  the user's yes, starts the chat. `confirm_text` reads the task out whole, and the agent gets exactly
+  that task: invisible characters are left out of every new chat's task.
+
+### Changed
+
+- **A new chat's default mode is its runtime's own that still asks or reviews**: Claude `auto`, Codex
+  `auto-review`, from the marks in Paseo's catalog; before, it was `bypassPermissions` wherever the
+  runtime had it. A plain "start a chat in X" still takes one call; a chat without prompts is started
+  by naming the mode and saying yes to it. Only a mode the runtime lists is chosen: where Paseo does
+  not offer `auto`, the first listed mode that asks.
+- **Budgets hold with the quoting.** `read_chat` counts the `> ` of quoted lines in `max_chars`, and
+  `read_activity` counts the untrusted note in it too.
+
 ## [1.6.0] - 2026-12-13
 
 A second way to the address, Tailscale Funnel, and a safer sign-in.

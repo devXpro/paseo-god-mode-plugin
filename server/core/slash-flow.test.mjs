@@ -5,7 +5,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { issueConfirmation } from "./capabilities.mjs";
-import { listSlashCommandsOn, readChatOn, runSlashCommandOn } from "./paseo.mjs";
+import { CHAT_NOTE, listSlashCommandsOn, readChatOn, runSlashCommandOn } from "./paseo.mjs";
+
+// An answer with a chat's words starts with the note that marks them; the rest is as before.
+const body = (text) => {
+  assert.ok(text.startsWith(`${CHAT_NOTE}\n`), "marked untrusted");
+  return text.slice(CHAT_NOTE.length + 1);
+};
 
 const NOW = Date.parse("2026-10-18T07:00:00Z");
 const ID = "293cb3db-bede-4667-b017-faaed6ab58a1";
@@ -114,7 +120,7 @@ test("list: the chat's own commands, each with what it does and whether God Mode
   assert.deepEqual([listed.data.total, listed.data.runs_at_once, listed.data.asks_first, listed.data.unavailable, listed.data.shown], [5, 2, 2, 1, 5]);
   assert.deepEqual(listed.data.commands.map((c) => c.name), ["code-review", "context", "compact", "gm-ping", "clear"]);
   assert.equal(listed.data.commands[4].available, false);
-  assert.match(listed.text, /^Fleet map \(proxy\): finished, .* \[id [0-9a-f-]+\]\nClaude Code: 5 command\(s\)\./);
+  assert.match(body(listed.text), /^Fleet map \(proxy\): finished, .* \[id [0-9a-f-]+\]\nClaude Code: 5 command\(s\)\./);
   assert.match(listed.text, /Permissions are bypassed in this chat/);
   const one = await listSlashCommandsOn(client, { chat: ID, query: "compact" });
   assert.equal(one.data.shown, 1);

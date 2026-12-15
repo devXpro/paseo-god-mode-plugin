@@ -35,7 +35,7 @@ const CLAUDE_COMMANDS = [
   { name: "usage", description: "Show session cost, plan usage, and what's contributing to your limits", argumentHint: "", kind: "command" },
 ];
 
-export function createOps({ world, scenario = {}, text, slash = null, models = null, questions = null, PaseoOffline, siteVersion = "0.5.0", record = () => {} }) {
+export function createOps({ world, scenario = {}, text, slash = null, models = null, questions = null, PaseoOffline, chatNote = null, siteVersion = "0.5.0", record = () => {} }) {
   const { resolve, chatData, chatLine, candidatesText, describePermission, latestFirstWithin, toIso, toolCallData, truncate, snippet, releaseData, describeRelease, chatState } = text;
   // Since 0.6.0: reads pick the one active chat, read_activity and subagent counts exist.
   const modern = typeof text.activityData === "function";
@@ -56,6 +56,14 @@ export function createOps({ world, scenario = {}, text, slash = null, models = n
     if (outcome === "offline") throw new PaseoOffline("connect timed out");
   };
   const log = (op, args, outcome) => state.recording && record({ op, args, outcome });
+  // Since the untrusted mark on chat reads: an answer with a chat's words starts with the note and says untrusted.
+  const marked = (fn) =>
+    chatNote
+      ? async (...args) => {
+          const result = await fn(...args);
+          return result?.data && !result.data.needs_clarification ? { text: `${chatNote}\n${result.text}`, data: { ...result.data, untrusted: true } } : result;
+        }
+      : fn;
 
   // The chat that asks questions joins only the cases that want it (see world.asking).
   if (scenario.asking && !world.chats.includes(world.asking)) world.chats.push(world.asking);
@@ -555,8 +563,8 @@ export function createOps({ world, scenario = {}, text, slash = null, models = n
     return { text: models.modelsText(shown), data: { providers: models.modelsData(shown) } };
   }
 
-  async function startChat(_url, { project, workspace, prompt, provider, model, thinking, mode, defaults, waitSeconds } = {}) {
-    const args = { project, workspace, prompt, provider, model, thinking, mode, waitSeconds };
+  async function startChat(_url, { project, workspace, prompt, provider, model, thinking, mode, defaults, waitSeconds, confirmation } = {}) {
+    const args = { project, workspace, prompt, provider, model, thinking, mode, waitSeconds, ...(confirmation ? { confirmation } : {}) };
     // Since the workspace argument: an existing row of the sidebar, by its id or a name, in place of a project.
     let place;
     if (workspace && typeof text.settleRow === "function") {
@@ -594,6 +602,16 @@ export function createOps({ world, scenario = {}, text, slash = null, models = n
       }
       const { choice } = chosen;
       runtime = models.runtimeOf(choice, { provider: choice.provider.id, model: choice.model?.id ?? null, thinkingOptionId: choice.thinking ?? null, currentModeId: choice.mode ?? null });
+      // Since start_chat confirms: a mode without permission prompts starts only after the user's yes.
+      const token = `eval-confirm.start.${encodeURIComponent(`${place.name}|${place.workspaceId ?? ""}|${prompt}|${runtime.data.provider}|${runtime.data.model}|${runtime.data.thinking}|${runtime.data.mode}`)}`;
+      if (typeof models.modeGuard === "function" && models.modeGuard(choice.provider, choice.mode) !== "guarded" && confirmation !== token) {
+        log("startChat", args, "needs_confirmation");
+        const say = `Start a ${choice.provider.label} chat in ${place.name} in mode ${choice.mode ?? "none"}: the agent then runs commands and edits files without asking. The task: "${truncate(prompt, 200)}". Start it?`;
+        return {
+          text: `Not started yet: this chat would run without permission prompts, so it asks first. Tell the user: "${say}" Only after they say yes, call start_chat again with the same arguments plus this confirmation [confirmation ${token}].`,
+          data: { project: place.name, ...runtime.data, outcome: "needs_confirmation", delivered: false, confirm_text: say, confirmation: token, expires_at: new Date(now + 120_000).toISOString() },
+        };
+      }
     }
     let outcome = takeOutcome("start_chat");
     if (outcome === "still_working" && waitSeconds === 0) outcome = "not_waiting";
@@ -872,24 +890,24 @@ export function createOps({ world, scenario = {}, text, slash = null, models = n
     ops: {
       overview,
       listChats,
-      readChat,
-      ...(typeof text.messageWindow === "function" ? { readMessage } : {}),
-      readActivity,
+      readChat: marked(readChat),
+      ...(typeof text.messageWindow === "function" ? { readMessage: marked(readMessage) } : {}),
+      readActivity: marked(readActivity),
       showImages,
-      searchMessages,
+      searchMessages: marked(searchMessages),
       startChat,
       sendMessage,
       answerApproval,
       stopChat,
       releaseStatus,
       releaseStart,
-      ...(slash ? { listSlashCommands, runSlashCommand } : {}),
+      ...(slash ? { listSlashCommands: marked(listSlashCommands), runSlashCommand } : {}),
       ...(models ? { listModels } : {}),
       ...(typeof text.pinnedResult === "function" ? { listPinnedChats } : {}),
       ...(typeof text.pinResult === "function" ? { pinChat } : {}),
       ...(typeof text.chatRenameResult === "function" ? { renameChat, renameWorkspace } : {}),
       ...(typeof models?.chooseChange === "function" ? { setChatModel } : {}),
-      ...(questions ? { readApproval, answerQuestions } : {}),
+      ...(questions ? { readApproval: marked(readApproval), answerQuestions } : {}),
     },
   };
 }

@@ -134,7 +134,11 @@ Every tool, with its arguments and rules: [docs/tools.md](docs/tools.md).
   **Tailscale Funnel** relays it still encrypted, to your Mac. Anthropic and OpenAI see what you ask
   their assistant to read, as with any connector.
 - **Writes happen only on your command.** Approvals, stops and archiving are read back to you first,
-  and plugin actions above low risk run only with a confirmation bound to their exact arguments.
+  and plugin actions above low risk run only with a confirmation bound to their exact arguments. A new
+  chat starts in a mode that still asks before the agent acts; one without permission prompts starts
+  only after your yes to exactly that chat.
+- **What chats say is marked as other people's words**, in the text and the data, and kept apart from
+  God Mode's own lines and ids. It is a signal to the assistant, not a filter.
 - **Another Mac you connect gets the same control**, always through this Mac: Paseo keeps its
   connection here, and a confirmation works only on the Mac it was given for.
 - **When your Mac is asleep or offline**, nothing answers and nothing changes.

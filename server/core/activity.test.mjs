@@ -3,7 +3,13 @@
 // the model and effort it gives for each. No network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readActivityOn } from "./paseo.mjs";
+import { CHAT_NOTE, readActivityOn } from "./paseo.mjs";
+
+// An answer with a chat's words starts with the note that marks them; the rest is as before.
+const body = (text) => {
+  assert.ok(text.startsWith(`${CHAT_NOTE}\n`), "marked untrusted");
+  return text.slice(CHAT_NOTE.length + 1);
+};
 
 // readActivityOn reads the clock itself, so the fixture is laid out from now.
 const NOW = Date.now();
@@ -190,7 +196,7 @@ test("what Paseo did not report stays unknown for a finished subagent: never the
   assert.match(text, /model not reported, Max effort/);
   assert.match(text, /model and effort not reported/);
   // The chat's own model heads the answer; the subagents' lines never borrow it.
-  const [head, ...subagentLines] = text.split("\n");
+  const [head, ...subagentLines] = body(text).split("\n");
   assert.match(head, /\[id [^\]]+\] on claude-opus-5-5, max effort, is not working now/);
   assert.doesNotMatch(subagentLines.join("\n"), /claude-opus-5-5/);
 });
@@ -257,4 +263,15 @@ test("a chat with no subagents, or whose daemon lists none, gives an empty list"
   const { data } = await readActivityOn(fakeClient({ subagents: [], status: "idle" }), { chat: "Gaslight Me" });
   assert.deepEqual(data.chats[0].subagents, []);
   assert.equal(data.chats[0].subagents_running, 0);
+});
+
+test("max_chars holds the whole answer, the untrusted note at its start included", async () => {
+  const many = Array.from({ length: 40 }, (_, i) =>
+    sub(i + 1, "general-purpose · Haiku 5.5 · Low · 1k tokens", { status: "completed", createdAt: at(DAY - i), updatedAt: at(DAY - i - 1) }),
+  );
+  for (const maxChars of [600, 1500]) {
+    const { text } = await readActivityOn(fakeClient({ subagents: many, status: "idle" }), { chat: "Gaslight Me", maxChars });
+    assert.ok(text.startsWith(CHAT_NOTE));
+    assert.ok(text.length <= maxChars + 2, `${maxChars}: ${text.length}`);
+  }
 });

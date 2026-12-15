@@ -4,7 +4,13 @@
 // question request, and a plain tool approval. What is sent must be what Paseo's own form sends.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerApprovalOn, answerQuestionsOn, readApprovalOn } from "./paseo.mjs";
+import { answerApprovalOn, answerQuestionsOn, CHAT_NOTE, readApprovalOn } from "./paseo.mjs";
+
+// An answer with a chat's words starts with the note that marks them; the rest is as before.
+const body = (text) => {
+  assert.ok(text.startsWith(`${CHAT_NOTE}\n`), "marked untrusted");
+  return text.slice(CHAT_NOTE.length + 1);
+};
 
 const NOW = Date.now();
 const at = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
@@ -102,7 +108,7 @@ test("read_approval gives every question with its numbered options, the recommen
     [1, "Release", [[1, "Continue (Recommended)", true], [2, "Stop", false]]],
     [2, "Daemon", [[1, "Leave it (Recommended)", true], [2, "Install from the tag", false]]],
   ]);
-  assert.match(text, /^Release 0\.4 of the bridge \(lab\): waiting for an answer: 2 questions: Release, Daemon, 5 min ago \[id [0-9a-f-]+\]\nRequest 1: 2 questions: Release, Daemon \[request permission-7d1e\]\. Questions:\n1\. Release: One test failed once/);
+  assert.match(body(text), /^Release 0\.4 of the bridge \(lab\): waiting for an answer: 2 questions: Release, Daemon, 5 min ago \[id [0-9a-f-]+\]\nRequest 1: 2 questions: Release, Daemon \[request permission-7d1e\]\. Questions:\n1\. Release: One test failed once/);
   assert.match(text, /\n {3}1\) Continue \(Recommended\) — Release with a note on the flaky test\.\n {3}2\) Stop\n {3}or an answer in the user's own words\n2\. Daemon: /);
   assert.match(text, /never choose for them, not even the recommended option\.$/);
   const plain = await readApprovalOn(fakeDaemon([ASKING, PLAIN]), { chat: "Publish the package" });
@@ -143,7 +149,8 @@ test("nothing is sent for answers that leave a question out or name what is not 
   assert.equal(result.data.delivered, false);
   assert.deepEqual(result.data.problems, ["question 2 (Daemon) has no answer yet: ask the user; its options: 1) Leave it (Recommended), 2) Install from the tag."]);
   assert.equal(result.data.questions.length, 2);
-  assert.match(result.text, /^Nothing was sent to Release 0\.4 of the bridge \[id [0-9a-f-]+\]:\n- question 2 \(Daemon\) has no answer yet/);
+  assert.equal(result.data.untrusted, true, "the questions come back in the agent's words");
+  assert.match(body(result.text), /^Nothing was sent to Release 0\.4 of the bridge \[id [0-9a-f-]+\]:\n- question 2 \(Daemon\) has no answer yet/);
   assert.deepEqual(daemon.log.answered, []);
 });
 

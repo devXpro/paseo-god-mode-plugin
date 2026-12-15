@@ -10,7 +10,7 @@ import { createWorld } from "./world.mjs";
 const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const mcp = await import(`${run.coreDir}/mcp.mjs`);
 const text = await import(`${run.coreDir}/text.mjs`);
-const { PaseoOffline } = await import(`${run.coreDir}/paseo.mjs`);
+const { PaseoOffline, CHAT_NOTE } = await import(`${run.coreDir}/paseo.mjs`);
 const { VERSION } = await import(`${run.coreDir}/version.mjs`);
 // Slash commands exist from 0.10.0; an older version has no slash.mjs.
 const slash = await import(`${run.coreDir}/slash.mjs`).catch(() => null);
@@ -20,7 +20,7 @@ const models = await import(`${run.coreDir}/models.mjs`).catch(() => null);
 const questions = await import(`${run.coreDir}/questions.mjs`).catch(() => null);
 
 const record = (entry) => appendFileSync(run.callLog, `${JSON.stringify({ at: Date.now(), ...entry })}\n`);
-const { ops, state } = createOps({ world: createWorld(run.now), scenario: run.scenario ?? {}, text, slash, models, questions, PaseoOffline, siteVersion: VERSION, record });
+const { ops, state } = createOps({ world: createWorld(run.now), scenario: run.scenario ?? {}, text, slash, models, questions, PaseoOffline, chatNote: CHAT_NOTE, siteVersion: VERSION, record });
 const config = mcp.readConfig({ PASEO_PAIRING_URL: "eval://stub-no-network", PASEO_LANGUAGE: run.language ?? "ru", PASEO_LOG: "off" });
 const handle = mcp.createMcpHandler({ config, ops, log: null, caller: { identified: true } });
 

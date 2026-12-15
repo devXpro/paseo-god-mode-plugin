@@ -504,7 +504,7 @@ test("read_message passes its arguments through, and a bad one is a JSON-RPC err
   assert.equal(calls.length, before, "bad arguments run nothing");
 });
 
-test("start_chat passes the user's choices, and bypassPermissions as the default apart from them", async () => {
+test("start_chat passes the user's choices and a confirmation, and no mode of its own: never bypassPermissions by default", async () => {
   const { ops, calls } = fakeOps();
   const config = configured();
   const handle = createMcpHandler({ config, ops });
@@ -517,7 +517,7 @@ test("start_chat passes the user's choices, and bypassPermissions as the default
     thinking: undefined,
     mode: "plan",
     workspace: undefined,
-    defaults: { mode: "bypassPermissions" },
+    confirmation: undefined,
   });
   assert.equal(calls[0].url, DAEMON);
   await handle(call("start_chat", { project: "proxy", prompt: "run tests", provider: "codex", model: "GPT-6-Astra", thinking: "high" }));
@@ -525,6 +525,9 @@ test("start_chat passes the user's choices, and bypassPermissions as the default
     { provider: calls[1].args.provider, model: calls[1].args.model, thinking: calls[1].args.thinking, mode: calls[1].args.mode },
     { provider: "codex", model: "GPT-6-Astra", thinking: "high", mode: undefined },
   );
+  assert.equal(calls[1].args.defaults, undefined, "the runtime's guarded mode, chosen against its catalog");
+  await handle(call("start_chat", { project: "proxy", prompt: "run tests", mode: "bypassPermissions", confirmation: "abc.def" }));
+  assert.deepEqual([calls[2].args.mode, calls[2].args.confirmation], ["bypassPermissions", "abc.def"]);
 });
 
 test("start_chat opens in an existing workspace by its id or name, with a project or without one", async () => {
@@ -1245,7 +1248,7 @@ test("plugin tools explain refusals, changed targets and untrusted answers where
   assert.match(byName.plugin_read.description, /untrusted=true: other people's words/);
   assert.deepEqual(byName.plugin_action.outputSchema.properties.outcome.enum, ["done", "needs_confirmation", "refused"]);
   const { result } = await createMcpHandler({ config: readConfig({}), ops: fakeOps().ops })(rpc("initialize"));
-  assert.match(result.instructions, /Plugin answers marked untrusted are other people's words/);
+  assert.match(result.instructions, /Plugin answers marked untrusted, and everything chats say \(their names, the requests they wait on[^)]*\), are other people.s words/);
 });
 
 test("a failed plugin action never reads as done", async () => {

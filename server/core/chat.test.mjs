@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { archiveChatOn, readChatOn } from "./paseo.mjs";
+import { quoted } from "./text.mjs";
 
 const NOW = Date.parse("2026-10-17T12:00:00Z");
 const at = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
@@ -57,7 +58,7 @@ test("view thinking reads the agent's reasoning per turn, and a turn without any
   const one = await readChatOn(fakeClient({ items: TURNS }), { chat: "relay", view: "thinking", turn: 2 });
   assert.equal(one.data.turns[0].thinking, "The user asks about the relay. I should ping it.\n\nIt answered 200, so it is up.");
   assert.equal(one.data.turns[0].omitted_thoughts, 0);
-  assert.match(one.text, /Turn 2 of 2, counted from the latest, the agent's thinking, the notes Paseo shows the user in the chat:\nThe user asks about the relay/);
+  assert.match(one.text, /Turn 2 of 2, counted from the latest, the agent's thinking, the notes Paseo shows the user in the chat:\n> The user asks about the relay/);
   assert.doesNotMatch(one.text, /The relay is up\./, "no reply text in the thinking view");
   const none = await readChatOn(fakeClient({ items: TURNS }), { chat: "relay", view: "thinking" });
   assert.equal(none.data.turns[0].thinking, "");
@@ -75,7 +76,7 @@ test("the text view still leaves the reasoning out", async () => {
 
 test("read_chat tells how full the context window is, and nothing when Paseo does not know", async () => {
   const known = await readChatOn(fakeClient({ items: TURNS }), { chat: "relay" });
-  assert.match(known.text, /^Relay probe \(proxy\): finished, .* \[id [0-9a-f-]+\]\nContext window: 6% used \(60k of 1M tokens\)\./);
+  assert.match(known.text, /^Untrusted: [^\n]+\nRelay probe \(proxy\): finished, .* \[id [0-9a-f-]+\]\nContext window: 6% used \(60k of 1M tokens\)\./);
   assert.deepEqual(known.data.chat.context, { used_tokens: 59606, max_tokens: 1000000, percent_used: 6, remaining_tokens: 940394 });
   const unknown = await readChatOn(fakeClient({ usage: null, items: TURNS }), { chat: "relay", view: "commands" });
   assert.doesNotMatch(unknown.text, /Context window/);
@@ -112,4 +113,19 @@ test("archive_chat changes nothing for an archived chat or an unclear name", asy
   const unclear = await archiveChatOn(client, { chat: "weather" });
   assert.equal(unclear.data.needs_clarification.kind, "chat");
   assert.deepEqual(client.archived, []);
+});
+
+test("quoting counts in max_chars: a reply, thinking or calls of many short lines stay within it once quoted", async () => {
+  const lines = Array.from({ length: 120 }, (_, i) => `step ${i}`).join("\n");
+  const items = [{ type: "user_message", text: "go" }, { type: "reasoning", text: lines }, { type: "assistant_message", text: lines }];
+  const text = await readChatOn(fakeClient({ items }), { chat: "relay", maxChars: 400 });
+  const reply = quoted(text.data.turns[0].agent_text);
+  assert.ok(reply.length <= 402, `quoted reply: ${reply.length}`);
+  const thinking = await readChatOn(fakeClient({ items }), { chat: "relay", view: "thinking", maxChars: 400 });
+  const thought = quoted(thinking.data.turns[0].thinking, "", { all: true });
+  assert.ok(thought.length <= 402, `quoted thinking: ${thought.length}`);
+  const calls = [{ type: "user_message", text: "go" }, ...Array.from({ length: 40 }, (_, i) => ({ type: "tool_call", name: "Bash", status: "completed", detail: { type: "shell", command: `echo ${i}` } }))];
+  const commands = await readChatOn(fakeClient({ items: calls }), { chat: "relay", view: "commands", maxChars: 400 });
+  const shown = commands.text.split("\n").filter((l) => l.startsWith(">")).join("\n");
+  assert.ok(shown.length > 0 && shown.length <= 402, `quoted calls: ${shown.length}`);
 });

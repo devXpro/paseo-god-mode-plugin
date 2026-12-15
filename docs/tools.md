@@ -24,7 +24,7 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
 | `show_images` | read | `chat`, `turn`, `image`, `count` | The pictures and screenshots in a chat, shown on the user's screen in a widget and, where the app allows, given to the model. |
 | `search_messages` | read | `query`*, `project`, `chat`, `include_archived`, `scan`, `limit`, `offset` | Where something was said, across the most recent chats or in one, newest first (`offset` reads one chat's older matches); each match with the `message_id` that `read_message` reads it whole by. |
 | `list_models` | read | `provider` | The agent runtimes Paseo can start (Claude, Codex…), each with its models, their thinking levels and its permission modes, from Paseo's own catalog. |
-| `start_chat` | write | `prompt`*, `project`, `workspace`, `provider`, `model`, `thinking`, `mode` | Start one new chat with the task as its first message, like New chat, in a project (with a workspace of its own) or as another tab of a workspace that exists, on the runtime and model asked for, checked against Paseo's catalog first. A project or a workspace is given. |
+| `start_chat` | write | `prompt`*, `project`, `workspace`, `provider`, `model`, `thinking`, `mode`, `confirmation` | Start one new chat with the task as its first message, like New chat, in a project (with a workspace of its own) or as another tab of a workspace that exists, on the runtime and model asked for, checked against Paseo's catalog first. A project or a workspace is given. A mode without permission prompts asks first (Models, under [Conventions](#conventions)). |
 | `send_message` | write | `chat`*, `text`*, `if_busy` (steer, interrupt), `if_archived` (restore) | Send one message to an existing chat. |
 | `read_approval` | read | `chat`* | Everything a chat waits on, in full: a request that asks questions comes with every question and its numbered options, the recommended one marked. A plan, or a command longer than its line, comes whole (`text`), up to 6000 characters. |
 | `answer_approval` | write | `chat`*, `decision`* (allow, deny), `request` | Allow or deny the request the user heard, by its id (`[request …]`); without a waiting id nothing is answered (`needs_request`, `request_changed`) and what waits now comes back. A request that asks questions takes `answer_questions`. |
@@ -80,7 +80,8 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   was given on and runs only there. Once the user moves to another Mac, the assistant passes its `host`
   on every call until they name another.
 - **Reading one message.** `read_chat` is a digest: it cuts the user's own message at 300 characters
-  (200 when several turns are read), fits the agent's reply to `max_chars` (6000 at most is used)
+  (200 when several turns are read), fits the agent's reply to `max_chars` with the `> ` of its quoted
+  lines counted (6000 at most is used)
   and says what it cut: `user_text_truncated`, `agent_text_truncated` and `omitted_messages`, with
   the whole lengths in `user_chars` and `agent_chars`, and a `Cut:` line in the text that names the cut message by its id
   and points to `read_message`. Each turn carries `user_message_id` and `agent_message_id` (the agent's
@@ -161,8 +162,19 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   "GPT-6-Astra", or "Astra" alone), and the model brings its runtime. A model, thinking level or mode
   the project's runtime does not offer returns `needs_clarification` with the choices, and nothing
   starts. Model and thinking level come from what the user says, else the runtime's defaults. A new
-  chat gets the mode `bypassPermissions` where its runtime has that mode, otherwise the runtime's
-  default, unless the user names another.
+  chat gets the mode the user names, else its runtime's own mode that still asks or reviews before
+  the agent acts (Claude `auto`, Codex `auto-review`), as Paseo's catalog marks its modes; where the
+  runtime's default does not ask (Oh My Pi's `full`, or a default set to bypass), the first mode
+  Paseo marks guarded that does more than plan, and only a mode the runtime lists (without `auto` in
+  the list, Claude gets the first listed mode that asks). The mode is always passed to Paseo, so the
+  one checked is the one the chat gets. A mode without permission prompts (`bypassPermissions`, `full-access`, `allow-all`, any
+  mode Paseo marks dangerous or unattended) and a mode nothing says asks (a runtime without modes,
+  such as Pi, or a custom runtime's unmarked mode) start nothing at first: the answer is
+  `needs_confirmation` with `confirm_text` and a `confirmation`, signed for the whole request (the
+  Mac, the folder and workspace, the task, runtime, model, thinking level and mode) for two minutes,
+  as for plugin actions. `confirm_text` reads the task out whole, and the agent gets exactly that
+  task: invisible characters are left out of every new chat's task. Only after the user's yes the
+  same call with `confirmation` starts it; a changed request starts nothing and asks again.
 - **Renames.** A chat's name and a sidebar row's name are two names: a row, the Pinned section included,
   shows its workspace's name, so `rename_workspace` changes that label and `rename_chat` only the chat's
   own tab and listing. They send the requests of Paseo's own Rename (`update_agent`, `workspace.title.set`)
@@ -197,6 +209,23 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   cut, `[request …]` on a request that asks questions, `[confirmation …]` on an action that asks
   first. The descriptions tell the model to pass them and never say them; `structuredContent` keeps
   every id as before.
+- **Other people's words.** What a chat said, ran, thought or asks holds its agent's words and
+  whatever the agent read (web pages, issues, files, command output). The answers that carry it
+  (`read_chat` in every view, `read_message`, `read_activity`, `search_messages`, `read_approval`,
+  `list_slash_commands`, `answer_approval` when it gives back what waits, `answer_questions` when it
+  gives back the questions) start with the plugins'
+  untrusted note, a sentence on where the chat's words are, and carry `untrusted: true`. In the text
+  those words never pass for God Mode's own lines or ids: a short piece (a chat's or workspace's name,
+  a request, a subagent's task, step and result, a search snippet, a question and its options) stays
+  on one line, a longer one (a message after `User asked:` or `Agent replied:`, an error, the commands
+  and their output, the thinking, a plan) has every further line start with `> `, and a bracket that
+  opens like God Mode's (`[id`, `[message_id`, `[confirmation`…) opens with `(` there instead.
+  `read_message` gives its page exactly as the chat has it, last, after an empty line, so its
+  offsets and lengths stay true. Lists (`overview`, `list_chats`, `list_pinned_chats`) keep names and
+  requests on one line the same way without the note, to stay short; the instructions say chat names
+  and requests are other people's words too. `structuredContent` keeps the words as written, and the
+  count of omitted messages comes from the turn, never from its text. The mark is a signal to the
+  model, not a filter ([security.md](security.md#other-peoples-words)).
 - **Names as the sidebar shows them.** A chat alone in its sidebar row goes by the row's title, the
   name the user sees, often a summary Paseo wrote; otherwise by its own title, the start of its first
   message (Paseo keeps 60 characters of it). A chat's `name` field holds that name.

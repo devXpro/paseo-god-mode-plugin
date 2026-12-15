@@ -6,7 +6,7 @@
 // each question's header, options by their label, several joined with ", ". Paseo maps those to what
 // each agent takes: Claude's answers by question text, Codex's by header. Pure, so the eval stub runs
 // it too.
-import { charCount, chatData, chatLine, describePermission, MESSAGE_PAGE, messageWindow, namedChat, normalize, truncate } from "./text.mjs";
+import { charCount, chatData, chatLine, describePermission, MESSAGE_PAGE, messageWindow, namedChat, normalize, oneLine, quoted, truncate } from "./text.mjs";
 
 // Claude marks the option it recommends in its label: "Continue (Recommended)".
 const RECOMMENDED = /\s*\(recommended\)\s*/i;
@@ -65,8 +65,9 @@ export function questionData(q) {
 export function questionLines(q) {
   const many = q.multiSelect ? " (several can be chosen)" : "";
   return [
-    `${q.n}. ${q.header}: ${q.question}${many}`,
-    ...q.options.map((o) => `   ${o.n}) ${o.label}${o.description ? ` — ${truncate(o.description, 160)}` : ""}`),
+    // The agent writes every question and option: each on its own line, as one line.
+    `${q.n}. ${oneLine(q.header)}: ${oneLine(q.question)}${many}`,
+    ...q.options.map((o) => `   ${o.n}) ${oneLine(o.label)}${o.description ? ` — ${truncate(oneLine(o.description), 160)}` : ""}`),
     q.ownWords && q.options.length ? "   or an answer in the user's own words" : null,
     q.ownWords && !q.options.length ? "   answered in the user's own words" : null,
   ].filter(Boolean);
@@ -92,8 +93,8 @@ function findOption(q, ref) {
   return named.length === 1 ? named[0] : null;
 }
 
-const nameOf = (q) => `question ${q.n} (${truncate(q.header, 40)})`;
-const choicesOf = (q) => (q.options.length ? q.options.map((o) => `${o.n}) ${truncate(o.label, 60)}`).join(", ") : "no options");
+const nameOf = (q) => `question ${q.n} (${truncate(oneLine(q.header), 40)})`;
+const choicesOf = (q) => (q.options.length ? q.options.map((o) => `${o.n}) ${truncate(oneLine(o.label), 60)}`).join(", ") : "no options");
 
 // Fills the form from the user's choices: one entry {question, options?, text?} per question, the
 // question by number or header, the options by number or label. As in Paseo's form, every question
@@ -108,7 +109,7 @@ export function fillAnswers(questions, given) {
   for (const entry of Array.isArray(given) ? given : []) {
     const q = findQuestion(questions, entry?.question);
     if (!q) {
-      problems.push(`There is no question ${JSON.stringify(entry?.question ?? null)}; the questions: ${questions.map((x) => `${x.n} (${x.header})`).join(", ")}.`);
+      problems.push(`There is no question ${JSON.stringify(entry?.question ?? null)}; the questions: ${questions.map((x) => `${x.n} (${oneLine(x.header)})`).join(", ")}.`);
       continue;
     }
     if (picked.has(q.n) || broken.has(q.n)) {
@@ -183,14 +184,14 @@ export function requestData(permission, n) {
 
 function requestLines(permission, n) {
   const data = requestData(permission, n);
-  const head = `Request ${n}: ${data.what}`;
+  const head = `Request ${n}: ${oneLine(data.what)}`;
   if (data.answer_with === "answer_approval") {
     if (data.text === undefined) return [`${head} [request ${data.id}] (allow or deny with answer_approval)`];
     const name = data.kind === "plan" ? "The plan" : "The command";
     const cut = data.text_truncated
       ? ` (the first ${charCount(data.text)} of its ${data.text_chars} characters; read_chat view commands gives its call's id, and read_message reads it whole)`
       : "";
-    return [`${head} [request ${data.id}] (allow or deny with answer_approval). ${name}${cut}:`, data.text];
+    return [`${head} [request ${data.id}] (allow or deny with answer_approval). ${name}${cut}:`, quoted(data.text, "", { all: true })];
   }
   if (data.answer_with === "paseo") return [`${head}. God Mode cannot answer it: ${data.why}; the user answers it in Paseo.`];
   return [`${head} [request ${data.id}]. Questions:`, ...parseQuestions(permission.input).flatMap(questionLines)];
@@ -215,7 +216,7 @@ export function approvalResult(chat, now = Date.now()) {
 export function questionsNeedAnswers(chat, permission, now = Date.now()) {
   const what = describePermission(permission);
   return {
-    text: `${chatLine(chat, now)}\nIt asks the user questions (${what}), so it takes answers, not "allow": nothing was answered. Read them with read_approval, tell the user each question with its options, and send the options they choose with answer_questions.`,
+    text: `${chatLine(chat, now)}\nIt asks the user questions (${oneLine(what)}), so it takes answers, not "allow": nothing was answered. Read them with read_approval, tell the user each question with its options, and send the options they choose with answer_questions.`,
     data: { chat_id: chat.id, done: false, kind: permission.kind, what },
   };
 }
@@ -232,7 +233,7 @@ export function prepareAnswers(chat, request, answers) {
     return refuse("gone", `Nothing was sent: ${title} no longer waits on that request; it was answered, withdrawn or replaced. Read it again with read_approval before answering.`);
   }
   if (permission.kind !== "question") {
-    return refuse("not_questions", `Nothing was sent: that request of ${title} asks no questions (${describePermission(permission)}); allow or deny it with answer_approval.`);
+    return refuse("not_questions", `Nothing was sent: that request of ${title} asks no questions (${oneLine(describePermission(permission))}); allow or deny it with answer_approval.`);
   }
   const questions = parseQuestions(permission.input);
   const why = cannotFill(permission, questions);
@@ -254,7 +255,7 @@ export const answerResponse = (permission, filled) => ({ behavior: "allow", upda
 // answer_questions' answer once the answers arrived: what was sent, and what the agent did next
 // (outcome, as awaitReply gives it).
 export function answeredResult(chat, request, filled, outcome) {
-  const said = filled.answered.map((a) => `${a.header}: ${a.answer}`).join("; ");
+  const said = filled.answered.map((a) => `${oneLine(a.header)}: ${oneLine(a.answer)}`).join("; ");
   return {
     text: `Answered ${namedChat(chat)} (${said}); it arrived. Do not send it again.\n${outcome.text}`,
     data: { chat_id: chat.id, short_id: chat.id.slice(0, 7), project: chat.project, request, answered: filled.answered, ...outcome.data },
