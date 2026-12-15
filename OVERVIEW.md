@@ -32,8 +32,9 @@ With a Tailscale already installed, God Mode installs nothing and only turns its
 
 ## Data and permissions
 
-- **Control of the machine.** God Mode can do what a paired Paseo app can do: start agents in any project, send them instructions and answer their approvals. New Claude Code chats it starts skip permission prompts unless you name another mode. Treat a connection to God Mode as control of the machine.
+- **Control of the machine.** God Mode can do what a paired Paseo app can do: start agents in any project, send them instructions and answer their approvals. A new chat starts in its runtime's own mode that still asks (Claude auto, Codex auto-review); one without permission prompts starts only when you name that mode and say yes to it. Treat a connection to God Mode as control of the machine.
 - **What leaves the machine.** What the assistant reads (chat text, agent output, plugin answers, screenshots you ask for) goes to Anthropic or OpenAI, as with any connector. Cloudflare decrypts the traffic at its edge; Tailscale Funnel relays it still encrypted to your machine. Plugin answers are trimmed, and values that look secret are redacted.
+- **Other people's words.** What chats say (an agent's messages and whatever it read, such as web pages or command output) reaches the assistant marked as other people's words, never as God Mode's own lines.
 - **Sign-in.** Only Claude's and ChatGPT's own callbacks can register, and you approve each account once: with Allow in the browser God Mode's Connect opened, or with a short code from its screen. A sign-in page answers only the browser that opened it. Tokens are kept on the machine as hashes, and Disconnect signs an account out at once.
 - **Confirmations.** Approvals, stops, archiving, slash commands that change things, and plugin actions above low risk are read back to you before they run.
 - **Other machines.** Connect another machine's Paseo on God Mode's screen, and the assistant works there too, always through this machine.

@@ -4,9 +4,10 @@
   "description": "Control Paseo from Claude or ChatGPT, by voice or chat, through your own Cloudflare tunnel or Tailscale Funnel.",
   "icon": "assets/icon.png",
   "media": [
-    "docs/assets/banner.jpg",
-    "docs/assets/screen-address.png",
-    "docs/assets/screen-connected.png"
+    "docs/assets/store-1-cover.jpg",
+    "docs/assets/store-2-voice.png",
+    "docs/assets/store-3-address.png",
+    "docs/assets/store-4-connect.png"
   ],
   "requirements": {
     "paseo": ">=0.15.4"

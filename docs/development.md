@@ -125,6 +125,12 @@ the instructions late, so the rules that matter belong in the tool descriptions.
 - A change to anything the model reads (instructions, tool descriptions) changes `serverInfo.version`
   (the version plus a fingerprint of that text).
 
+## Store images
+
+The Paseo plugin store shows `media` as 16:10 cards, the first one also as God Mode's card in the store's
+list. `docs/assets/store.html` holds them: each `#cN` is a 1600x1000 card, rendered with headless Chrome
+to the `docs/assets/store-*` files the manifest lists. `docs/assets/icon.html` renders `assets/icon.png`.
+
 ## Releasing
 
 1. Add the version's section to [CHANGELOG.md](../CHANGELOG.md).
