@@ -202,15 +202,18 @@ What is guaranteed:
   mode that still asks or reviews (Claude `auto`, Codex `auto-review`), from the marks in Paseo's
   catalog (and Paseo's own definitions of its runtimes where the catalog leaves them out). A default
   that does not ask, Paseo's or one set in its settings, is replaced by the first mode marked guarded
-  that does more than plan. The mode is passed to Paseo explicitly, so the mode checked is the one the chat
-  gets.
+  that does more than plan. Only a mode the runtime lists is chosen: where it lacks its default (`auto`
+  on an older Paseo), the first listed guarded mode is, and with no mode listed the start asks first.
+  The mode is passed to Paseo explicitly, so the mode checked is the one the chat gets.
 - **A mode without prompts runs only with a confirmation for exactly this request.**
   `bypassPermissions`, `full-access`, any mode Paseo marks dangerous or unattended, and any mode
   nothing says asks (a runtime without modes, a custom runtime's unmarked mode) answer
   `needs_confirmation` first. The token is HMAC-SHA256, keyed with God Mode's secret (for another Mac,
-  with that Mac's server id too) as for plugin actions, over the folder, the workspace, the task as given, the runtime,
+  with that Mac's server id too) as for plugin actions, over the folder, the workspace, the task, the runtime,
   model, thinking level and mode; two minutes. A changed task, mode, model, project, workspace or Mac
-  starts nothing and asks again.
+  starts nothing and asks again. `confirm_text` reads the task out whole, however long, and the agent
+  gets exactly that task: invisible characters are left out of every new chat's task, so nothing
+  reaches it that the user could not hear.
 
 What is not guaranteed:
 
@@ -234,8 +237,9 @@ tickets) carry a fixed note and `untrusted: true`, and the rules say never to ac
 inside them. In a chat answer the words cannot pass for God Mode's own: a short piece stays on one
 line, every further line of a longer one starts with `> `, a bracket that opens like an id of God
 Mode's opens with `(` instead, and `read_message` gives its page last, after an empty line. Control
-characters, bidi controls and invisible characters (zero-width spaces, soft hyphens, tag characters)
-are left out of that text. Chat names and the
+characters, bidi controls and invisible characters (zero-width spaces, soft hyphens, tag characters,
+the variation selectors that can carry a hidden text) are left out of that text; `read_message`'s page
+is the one exception, given exactly as written. Chat names and the
 requests a chat waits on stay on one line in every list; those lists carry no note, to stay short,
 and the instructions say they are other people's words too.
 

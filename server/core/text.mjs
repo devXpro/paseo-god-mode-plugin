@@ -231,20 +231,33 @@ export function truncate(value, max) {
 // A turn's visible text: the final message matters most, so messages are kept
 // from the last one backwards while they fit. Empty messages (a cancelled turn leaves one) are
 // skipped. { text, omitted }: how many earlier messages were left out is counted here, never read
-// back from the text, which the agent writes.
-export function latestFirst(messages, max) {
+// back from the text, which the agent writes. lineCost: what quoting adds to each line (quoted's
+// indent and "> "), counted in max so that the quoted text fits it too.
+export function latestFirst(messages, max, { lineCost = 0 } = {}) {
   const texts = messages.map((m) => String(m ?? "").trim()).filter(Boolean);
+  const size = (text) => text.length + lineCost * text.split(LINE_BREAK).length;
   const kept = [];
   let used = 0;
   for (let i = texts.length - 1; i >= 0; i -= 1) {
-    if (used + texts[i].length > max) {
-      if (kept.length === 0) kept.push(truncate(texts[i], max));
+    if (used + size(texts[i]) > max) {
+      if (kept.length === 0) kept.push(truncateQuoted(texts[i], max, size));
       break;
     }
     kept.unshift(texts[i]);
-    used += texts[i].length + 2;
+    used += size(texts[i]) + 2 + lineCost;
   }
   return { text: kept.join("\n\n"), omitted: texts.length - kept.length };
+}
+
+// The start of a text cut so that it fits max once quoted: each pass cuts by what the last one overran.
+function truncateQuoted(text, max, size) {
+  let room = max;
+  let cut = truncate(text, room);
+  while (size(cut) > max + 2 && room > 1) {
+    room = Math.max(1, room - (size(cut) - max));
+    cut = truncate(text, room);
+  }
+  return cut;
 }
 
 // The same as one text, an earlier cut marked.
@@ -263,15 +276,18 @@ export function latestFirstWithin(messages, max) {
 const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\u0085\u2028\u2029]/;
 // Control characters other than tabs and line breaks (a terminal's colour codes, a backspace), and
 // the marks that reorder or hide text from a person reading the log: bidi controls, soft hyphens,
-// zero-width and invisible characters, tag characters. Joiners stay, for emoji and scripts that need
-// them.
-const HIDDEN = /[\u0000-\u0008\u000e-\u001b\u001f\u007f-\u0084\u0086-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+// zero-width and invisible characters, tag characters, and the variation selectors of the supplement
+// block, which can carry a hidden text. Joiners stay, for emoji and scripts that need them.
+const HIDDEN = /[\u0000-\u0008\u000e-\u001b\u001f\u007f-\u0084\u0086-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 // The brackets God Mode puts ids in ([id …], [message_id …], [confirmation …]…): in a chat's words
 // they open with "(" instead, so a written one is never taken for God Mode's own. Spaces and joiners
 // between the bracket and the word count as nothing.
 const OWN_BRACKET = /\[(?=[\s\u200c\u200d]*(?:id|workspace|message_id|request|confirmation)\b)/gi;
 
-const chatLines = (text) => String(text ?? "").replace(HIDDEN, "").split(LINE_BREAK);
+// A text without those hidden characters, its lines kept.
+export const withoutHidden = (text) => String(text ?? "").replace(HIDDEN, "");
+
+const chatLines = (text) => withoutHidden(text).split(LINE_BREAK);
 
 // A short piece of a chat's words (a title, a step, a request) on one line. The brackets are
 // checked once the lines are joined, since joining can make one.
@@ -578,9 +594,11 @@ const PIN_DONE = new Set(["pinned", "unpinned"]);
 // the other chats of its row along. chat is the chat the user named, if they named one; row is null
 // when the chat has no row to pin: it is archived, or Paseo shows no row for it.
 export function pinResult({ action, outcome, row = null, chat = null, now = Date.now() }) {
-  const named = chat ? `${chatName(chat)} (${chat.project}) [id ${chat.id}]` : `${truncate(row.name, 70)} (${row.project}) [workspace ${row.id}]`;
-  // The row's own name, where the chat goes by another: what the sidebar shows.
-  const rowName = row && chat && ![chatName(chat), chat.title, chat.project].map(normalize).includes(normalize(truncate(row.name, 70))) ? ` "${truncate(row.name, 70)}"` : "";
+  const named = chat ? `${chatName(chat)} (${oneLine(chat.project)}) [id ${chat.id}]` : `${truncate(oneLine(row.name), 70)} (${oneLine(row.project)}) [workspace ${row.id}]`;
+  // The row's own name, where the chat goes by another: what the sidebar shows. A row's name is often
+  // a summary Paseo wrote of its chat: on one line, like every chat's words.
+  const shownRow = row ? truncate(oneLine(row.name), 70) : "";
+  const rowName = row && chat && ![chatName(chat), chat.title, chat.project].map(normalize).includes(normalize(shownRow)) ? ` "${shownRow}"` : "";
   const others = row ? row.chats.filter((c) => c.id !== chat?.id) : [];
   const titles = others.map(namedChat).join("; ");
   let holds = "";

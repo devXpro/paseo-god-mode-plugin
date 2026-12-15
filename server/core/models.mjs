@@ -3,7 +3,7 @@
 // same lists Paseo's own New chat offers. And the matching of what the user said against them.
 // Pure, so it is unit-tested in core/models.test.mjs; paseo.mjs fetches the catalog.
 import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
-import { chatName, normalize, resolve, truncate } from "./text.mjs";
+import { chatName, normalize, oneLine, resolve, truncate } from "./text.mjs";
 
 // The runtime a new chat gets when nothing names one, as before the catalog existed.
 const DEFAULT_PROVIDER = "claude";
@@ -65,10 +65,13 @@ export function modeGuard(provider, modeId) {
 // auto, Codex auto-review), else the first mode marked guarded that works rather than only plans (Oh
 // My Pi's write, OpenCode's build), else the runtime's default, which then asks first. Undefined: no mode.
 export function guardedDefault(provider) {
+  // Only a mode the runtime lists here can be passed: Paseo's own definition may name one this setup
+  // does not offer (Claude's auto on an older Paseo, or for a model without it).
+  const listed = (id) => Boolean(id) && provider.modes.some((m) => m.id === id);
   const own = provider.defaultMode ?? undefined;
-  if (modeGuard(provider, own) === "guarded") return own;
+  if (listed(own) && modeGuard(provider, own) === "guarded") return own;
   const works = provider.modes.find((m) => modeGuard(provider, m.id) === "guarded" && tierOf(provider, m.id) !== "planning");
-  return works?.id ?? own;
+  return works?.id ?? (listed(own) ? own : undefined);
 }
 
 // The model a chat of this provider gets when none is named, as Paseo marks it.
@@ -321,7 +324,7 @@ function appliesLater(providerId, { model, thinking }) {
 // reports them; after is read back from Paseo, never the request echoed. change is what chooseChange
 // settled on, busy whether the chat was working, notice Paseo's own note on the change.
 export function changeResult({ outcome, chat, provider = null, before, after = before, change = null, busy = false, notice = null, error = null, other = null }) {
-  const named = `${chatName(chat)} (${chat.project}) [id ${chat.id}]`;
+  const named = `${chatName(chat)} (${oneLine(chat.project)}) [id ${chat.id}]`;
   const runtime = provider?.label ?? chat.provider ?? "this runtime";
   const runs = runsOn(provider, after);
   const kept = "Its history is kept and no new chat was started.";

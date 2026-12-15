@@ -67,6 +67,7 @@ import {
   toolCallData,
   truncate,
   withImagePlaceholders,
+  withoutHidden,
   withoutImages,
   workspaceRenameResult,
 } from "./text.mjs";
@@ -719,6 +720,10 @@ function chatHeader(target) {
 // people's words, and where they are in the text (the quoting in text.mjs keeps them apart).
 export const CHAT_NOTE = `${UNTRUSTED_NOTE} Here: names, text after labels, lines starting with ">", all after an empty line.`;
 
+// What is left of a max_chars budget once the note opens the answer: the note counts in it, though a
+// text never gets less than the smallest budget, 200.
+const besideNote = (max) => Math.max(200, max - CHAT_NOTE.length - 1);
+
 // An answer with a chat's words in it, marked so in its text and its data. A question about which
 // chat, or invalid arguments, is God Mode's own and passes as it is.
 function marked(result) {
@@ -759,7 +764,8 @@ function renderTurnsText(target, loaded, max) {
   const userMax = loaded.turns.length === 1 ? 300 : 200;
   const shaped = loaded.turns.map((t) => {
     const { user, agent, final, finalSeq, images, errors, thinking, calls } = turnText(t);
-    const { text: shownReply, omitted } = latestFirst(agent, perTurn);
+    // Quoting adds "> " (and the indent of several turns) to each line: it counts in the budget.
+    const { text: shownReply, omitted } = latestFirst(agent, perTurn, { lineCost: loaded.turns.length === 1 ? 2 : 4 });
     return {
       data: {
         turn: t.turn,
@@ -855,7 +861,7 @@ function renderTurnsCommands(target, loaded, max, { offset = 0 } = {}) {
     lines.push(
       t.total_tool_calls === 0
         ? `Turn ${t.turn} of ${loaded.total}, counted from the latest: no commands or tool calls.`
-        : `Turn ${t.turn} of ${loaded.total}, counted from the latest, ${scope}:${cutLine}${onward}${t.tool_calls.length ? `\n${quoted(truncate(t.tool_calls.map((c) => c.text).join("\n"), perTurn), "", { all: true })}` : ""}`,
+        : `Turn ${t.turn} of ${loaded.total}, counted from the latest, ${scope}:${cutLine}${onward}${t.tool_calls.length ? `\n${truncate(quoted(t.tool_calls.map((c) => c.text).join("\n"), "", { all: true }), perTurn)}` : ""}`,
     );
   }
   return { text: lines.join("\n"), data: { chat: chatData(target), total_turns: loaded.total, turns } };
@@ -867,7 +873,7 @@ function renderTurnsThinking(target, loaded, max, { elsewhere = null } = {}) {
   const perTurn = Math.floor(max / loaded.turns.length);
   const turns = loaded.turns.map((t) => {
     const thoughts = turnText(t).thinking;
-    const { text: shown, omitted } = latestFirst(thoughts, perTurn);
+    const { text: shown, omitted } = latestFirst(thoughts, perTurn, { lineCost: 2 });
     const whole = joined(thoughts);
     return {
       turn: t.turn,
@@ -1233,7 +1239,7 @@ export async function showImagesOn(client, { chat, turn, image, count } = {}) {
   let chosen = wanted ? found.images.filter((i) => i.n === wanted) : found.images.slice(0, limit);
   if (wanted && chosen.length === 0 && found.images.length > 0) {
     return {
-      text: `Turn ${from} of ${chatName(target)} (${target.project}) [id ${target.id}] has ${found.images.length} image(s), so there is no image ${wanted}.`,
+      text: `Turn ${from} of ${chatName(target)} (${oneLine(target.project)}) [id ${target.id}] has ${found.images.length} image(s), so there is no image ${wanted}.`,
       data: { chat: chatData(target), ...(note ? { note } : {}), total_images: found.images.length, images: [], skipped: [] },
     };
   }
@@ -1330,7 +1336,7 @@ export async function readActivityOn(client, { chat, maxChars, offset } = {}) {
     // models and efforts are all there. A whole page fits the longest text, so each keeps its line.
     const activity = await activityOf(client, picked.chat, { offset: offset ?? 0 });
     const summary = activity.working ? "working" : "not working";
-    return marked(withNote({ text: truncate(activityText(activity), clamp(maxChars ?? 6000, 200, 6000)), data: { summary, chats: [activity] } }, picked.note));
+    return marked(withNote({ text: truncate(activityText(activity), besideNote(clamp(maxChars ?? 6000, 200, 6000))), data: { summary, chats: [activity] } }, picked.note));
   }
   const max = clamp(maxChars ?? 1500, 200, 6000);
   const now = Date.now();
@@ -1343,7 +1349,7 @@ export async function readActivityOn(client, { chat, maxChars, offset } = {}) {
   const activities = await Promise.all(working.map((c) => activityOf(client, c, { known: c.subagents })));
   const helpers = activities.reduce((n, a) => n + a.subagents_running, 0);
   const summary = `${activities.length} chat(s) working, ${helpers} subagent(s) running.`;
-  return marked({ text: truncate([summary, ...activities.map(activityText)].join("\n"), max), data: { summary, chats: activities } });
+  return marked({ text: truncate([summary, ...activities.map(activityText)].join("\n"), besideNote(max)), data: { summary, chats: activities } });
 }
 
 // Finds where something was said, across many chats at once: Paseo searches
@@ -1435,9 +1441,8 @@ function startConfirmText(choice, where, prompt, guard) {
   const model = choice.model?.label ?? "its default model";
   const how = choice.mode ? `in mode ${mode?.label ?? choice.mode}` : "with no permission mode";
   const why = guard === "unattended" ? "the agent then runs commands and edits files without asking" : "nothing says the agent asks before it acts";
-  // The task whole, as the user said it, unless it is long: then its start, and how long it is.
-  const task = oneLine(prompt);
-  const said = task.length <= 400 ? `The task: "${task}".` : `The task (${charCount(task)} characters) starts: "${truncate(task, 300)}".`;
+  // The task whole, however long: the yes covers only what the user heard, and the agent gets that.
+  const said = `The task: "${oneLine(prompt)}".`;
   return `Start a ${provider.label} chat (${model}${choice.thinking ? `, thinking ${choice.thinking}` : ""}) in ${where} ${how}: ${why}. ${said} Start it?`;
 }
 
@@ -1448,7 +1453,10 @@ function startConfirmText(choice, where, prompt, guard) {
 // workspace as another tab, in its folder, and Paseo keeps the workspace's name. A chat whose mode is
 // not known to keep the agent asking (bypassPermissions, full-access, or a runtime without modes)
 // starts only with a confirmation God Mode issued for exactly this request on this Mac.
-export async function startChatOn(client, { project, workspace, prompt, provider, model, thinking, mode, defaults = {}, confirmation, secret, now = Date.now() } = {}) {
+export async function startChatOn(client, { project, workspace, prompt: asked, provider, model, thinking, mode, defaults = {}, confirmation, secret, now = Date.now() } = {}) {
+  // The task without hidden characters, so the agent gets exactly what a confirmation reads out.
+  const prompt = withoutHidden(asked);
+  if (!prompt.trim()) return { invalid: "prompt has no visible text: ask the user for the task." };
   let place;
   if (workspace) {
     const picked = await pickWorkspace(client, workspace, project);

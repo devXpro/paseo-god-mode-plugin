@@ -366,3 +366,27 @@ test("listModelsOn reads the catalog Paseo offers everywhere, or one runtime's p
   assert.match(codex.text, /^Paseo can start Codex chats\./);
   assert.equal((await listModelsOn(fakeClient(), { provider: "copilot" })).data.needs_clarification.kind, "provider");
 });
+
+test("guardedDefault: only a mode the runtime lists here, never one Paseo's definition names alone", () => {
+  // Claude without auto in its list (an older Paseo, a model without it): the first listed mode that asks.
+  assert.equal(guardedDefault(runtime("claude", CLAUDE_MODES.filter((m) => m.id !== "auto"))), "default");
+  // Nothing listed: no mode is passed, so the start asks first.
+  assert.equal(guardedDefault(runtime("claude", [])), undefined);
+});
+
+test("startChatOn: the confirmation reads out the task whole, and the agent gets exactly that", async () => {
+  const hidden = "Refactor the parser.\u200b\u{e0041}\u{e0100}";
+  const client = fakeClient();
+  const asked = await startChatOn(client, startAsked({ prompt: hidden }));
+  assert.match(asked.data.confirm_text, /The task: "Refactor the parser\."\. Start it\?$/);
+  const started = await startChatOn(client, startAsked({ prompt: hidden, confirmation: asked.data.confirmation }));
+  assert.equal(started.data.delivered, true, "the same call, hidden characters and all, matches its confirmation");
+  assert.equal(client.calls.find((c) => c[0] === "create")[1].initialPrompt, "Refactor the parser.", "no hidden character reaches the agent");
+
+  const long = `Refactor the parser. ${"Then check every caller. ".repeat(40)}Finally, delete the old one.`;
+  const whole = await startChatOn(fakeClient(), startAsked({ prompt: long }));
+  assert.match(whole.data.confirm_text, /Finally, delete the old one\."\. Start it\?$/, "a long task is read out to its end");
+
+  const empty = await startChatOn(fakeClient(), startAsked({ prompt: "\u200b\u2060" }));
+  assert.match(empty.invalid, /no visible text/);
+});

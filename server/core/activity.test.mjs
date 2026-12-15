@@ -264,3 +264,14 @@ test("a chat with no subagents, or whose daemon lists none, gives an empty list"
   assert.deepEqual(data.chats[0].subagents, []);
   assert.equal(data.chats[0].subagents_running, 0);
 });
+
+test("max_chars holds the whole answer, the untrusted note at its start included", async () => {
+  const many = Array.from({ length: 40 }, (_, i) =>
+    sub(i + 1, "general-purpose · Haiku 5.5 · Low · 1k tokens", { status: "completed", createdAt: at(DAY - i), updatedAt: at(DAY - i - 1) }),
+  );
+  for (const maxChars of [600, 1500]) {
+    const { text } = await readActivityOn(fakeClient({ subagents: many, status: "idle" }), { chat: "Gaslight Me", maxChars });
+    assert.ok(text.startsWith(CHAT_NOTE));
+    assert.ok(text.length <= maxChars + 2, `${maxChars}: ${text.length}`);
+  }
+});

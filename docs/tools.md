@@ -80,7 +80,8 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   was given on and runs only there. Once the user moves to another Mac, the assistant passes its `host`
   on every call until they name another.
 - **Reading one message.** `read_chat` is a digest: it cuts the user's own message at 300 characters
-  (200 when several turns are read), fits the agent's reply to `max_chars` (6000 at most is used)
+  (200 when several turns are read), fits the agent's reply to `max_chars` with the `> ` of its quoted
+  lines counted (6000 at most is used)
   and says what it cut: `user_text_truncated`, `agent_text_truncated` and `omitted_messages`, with
   the whole lengths in `user_chars` and `agent_chars`, and a `Cut:` line in the text that names the cut message by its id
   and points to `read_message`. Each turn carries `user_message_id` and `agent_message_id` (the agent's
@@ -164,14 +165,16 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   chat gets the mode the user names, else its runtime's own mode that still asks or reviews before
   the agent acts (Claude `auto`, Codex `auto-review`), as Paseo's catalog marks its modes; where the
   runtime's default does not ask (Oh My Pi's `full`, or a default set to bypass), the first mode
-  Paseo marks guarded that does more than plan. The mode is always passed to Paseo, so the one checked is the one the
-  chat gets. A mode without permission prompts (`bypassPermissions`, `full-access`, `allow-all`, any
+  Paseo marks guarded that does more than plan, and only a mode the runtime lists (without `auto` in
+  the list, Claude gets the first listed mode that asks). The mode is always passed to Paseo, so the
+  one checked is the one the chat gets. A mode without permission prompts (`bypassPermissions`, `full-access`, `allow-all`, any
   mode Paseo marks dangerous or unattended) and a mode nothing says asks (a runtime without modes,
   such as Pi, or a custom runtime's unmarked mode) start nothing at first: the answer is
   `needs_confirmation` with `confirm_text` and a `confirmation`, signed for the whole request (the
   Mac, the folder and workspace, the task, runtime, model, thinking level and mode) for two minutes,
-  as for plugin actions. Only after the user's yes the same call with `confirmation` starts it; a
-  changed request starts nothing and asks again.
+  as for plugin actions. `confirm_text` reads the task out whole, and the agent gets exactly that
+  task: invisible characters are left out of every new chat's task. Only after the user's yes the
+  same call with `confirmation` starts it; a changed request starts nothing and asks again.
 - **Renames.** A chat's name and a sidebar row's name are two names: a row, the Pinned section included,
   shows its workspace's name, so `rename_workspace` changes that label and `rename_chat` only the chat's
   own tab and listing. They send the requests of Paseo's own Rename (`update_agent`, `workspace.title.set`)

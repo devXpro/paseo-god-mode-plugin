@@ -29,14 +29,18 @@ GitHub release vX.Y.Z.
   runtime without modes, a custom runtime's unmarked mode), answers `needs_confirmation` with
   `confirm_text` and a confirmation signed for the whole request: the Mac, the folder and workspace,
   the task, runtime, model, thinking level and mode, for two minutes. Only the same call with it, after
-  the user's yes, starts the chat.
+  the user's yes, starts the chat. `confirm_text` reads the task out whole, and the agent gets exactly
+  that task: invisible characters are left out of every new chat's task.
 
 ### Changed
 
 - **A new chat's default mode is its runtime's own that still asks or reviews**: Claude `auto`, Codex
   `auto-review`, from the marks in Paseo's catalog; before, it was `bypassPermissions` wherever the
   runtime had it. A plain "start a chat in X" still takes one call; a chat without prompts is started
-  by naming the mode and saying yes to it.
+  by naming the mode and saying yes to it. Only a mode the runtime lists is chosen: where Paseo does
+  not offer `auto`, the first listed mode that asks.
+- **Budgets hold with the quoting.** `read_chat` counts the `> ` of quoted lines in `max_chars`, and
+  `read_activity` counts the untrusted note in it too.
 
 ## [1.6.0] - 2026-12-13
 

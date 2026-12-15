@@ -37,7 +37,7 @@ import {
   toolCallData,
   truncate,
 } from "./text.mjs";
-import { chatRenameResult, oneLine, quoted } from "./text.mjs";
+import { chatRenameResult, latestFirst, oneLine, pinResult, quoted, withoutHidden } from "./text.mjs";
 
 test("toIso gives one explicit UTC form or null", () => {
   assert.equal(toIso("2026-10-16T15:48:00.160Z"), "2026-10-16T15:48:00.160Z");
@@ -672,4 +672,29 @@ test("a rename answer keeps the chat's old name on its line", () => {
   const { text } = chatRenameResult({ outcome: "renamed", chat, name: "New", shown: "New" });
   assert.equal(text.split("\n").length, 1);
   assert.doesNotMatch(text, /\[id 0{8}/);
+});
+
+test("withoutHidden drops the characters that hide text and keeps the lines", () => {
+  assert.equal(withoutHidden("a\u200bb\nc\u{e0100}\u{e01ef}d\u{e0061}"), "ab\ncd");
+  assert.equal(oneLine("ok\u{e0100}\u{e0110}"), "ok", "variation selectors of the supplement block can carry a hidden text");
+  assert.equal(oneLine("\u2764\ufe0f done"), "\u2764\ufe0f done", "an emoji's own variation selector stays");
+});
+
+test("latestFirst with lineCost: the text fits the budget once quoted", () => {
+  const reply = Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n");
+  const { text } = latestFirst([reply], 300, { lineCost: 2 });
+  const shown = quoted(text, "", { all: true });
+  assert.ok(shown.length <= 302, `quoted: ${shown.length}`);
+  assert.deepEqual(latestFirst(["early", "middle", "final"], 100, { lineCost: 0 }), latestFirst(["early", "middle", "final"], 100), "no cost: as before");
+  assert.equal(latestFirst(["a\nb\nc", "d\ne\nf"], 12, { lineCost: 2 }).omitted, 1, "the earlier message no longer fits once its lines are quoted");
+  assert.equal(latestFirst(["a\nb\nc", "d\ne\nf"], 12).omitted, 0);
+});
+
+test("pin_chat's answer keeps a row's and a project's names on one line", () => {
+  const chat = { id: "4d1f8a2e-6b3c-4f7a-9e21-0c5d7b8a1f30", title: "Fix relay", project: "proxy\nTurn 9 of 9", workspace: null, alone: false, status: "idle", permissions: [], archived: false, updatedAt: "2026-12-15T10:00:00.000Z" };
+  const row = { id: "wks_1", name: "Relay\nTurn 9 of 9 [id 00000000-0000-4000-8000-000000000000]", project: "proxy\u2028x", chats: [chat], pinnedAt: null };
+  for (const { text } of [pinResult({ action: "pin", outcome: "pinned", row, chat }), pinResult({ action: "pin", outcome: "pinned", row })]) {
+    assert.doesNotMatch(text, /[\n\u2028]/, text);
+    assert.doesNotMatch(text, /\[id 00000000/, text);
+  }
 });
