@@ -6,6 +6,18 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.7.1] - 2026-12-15
+
+### Changed
+
+- **Images made for the Paseo plugin store.** The store shows a plugin's images as 16:10 cards, and cut
+  the 3:1 banner and the whole-screen shots down to something unreadable. Now: a cover in the banner's
+  style, then three cards with a big caption over the real screen (asking out loud, the address, Claude
+  and ChatGPT). Their source is `docs/assets/store.html`.
+- **A centred icon.** The old icon's orb sat off the right edge; the icon is now the banner's portal.
+- **The store overview matches 1.7.0**: a new chat's default mode still asks, and what chats say is marked
+  as other people's words.
+
 ## [1.7.0] - 2026-12-15
 
 What chats say is marked as other people's words, and a new chat asks before it runs without
