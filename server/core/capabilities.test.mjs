@@ -323,6 +323,31 @@ test("an argument a nested object does not name is refused, as at the top", () =
   assert.match(prepareArgs(op, { opts: { level: 1, colour: "red" } }).invalid, /args\.opts\.colour is not an argument/);
 });
 
+test("constructor, toString and __proto__ are names like any other, never Object.prototype's", () => {
+  const byId = Object.fromEntries(described().operations.map((op) => [op.id, op]));
+  for (const key of ["constructor", "toString", "__proto__"]) {
+    const given = JSON.parse(`{"level": 10, ${JSON.stringify(key)}: "x"}`);
+    assert.match(prepareArgs(byId.dim, given).invalid, new RegExp(`^${key}: not an argument of dim`), key);
+  }
+  const parsed = (operation) => parseCapabilities({ ...lamp(), operations: [operation] }).capabilities;
+  const scene = parsed({ id: "scene", kind: "action", method: "lamp.set", title: "Scene", risk: "low", input: { type: "object", properties: { opts: { type: "object", properties: { level: { type: "number" } } } } } }).operations[0];
+  assert.match(prepareArgs(scene, { opts: JSON.parse('{"__proto__": 1}') }).invalid, /args\.opts\.__proto__ is not an argument/);
+  // From the plugin: a required name, a fixed one, a chat argument and a confirmation's placeholders.
+  const required = parsed({ id: "aim", kind: "action", method: "lamp.aim", title: "Aim", risk: "low", input: { type: "object", properties: { level: LEVEL }, required: ["constructor"] } }).operations[0];
+  assert.match(prepareArgs(required, { level: 10 }).invalid, /args\.constructor is required/);
+  const fixed = parsed({ id: "glow", kind: "action", method: "lamp.set", title: "Glow", risk: "low", fixed: { toString: "x" }, input: { type: "object", properties: { level: LEVEL } } }).operations[0];
+  assert.deepEqual(prepareArgs(fixed, { level: 10 }), { args: { level: 10, toString: "x" } });
+  const chats = parsed({ id: "tell", kind: "action", method: "lamp.tell", title: "Tell", risk: "low", chatArgs: ["constructor"], input: { type: "object", properties: {} } });
+  assert.deepEqual(chats.operations[0].chatArgs, []);
+  assert.match(chats.skipped[0].reason, /chatArgs names "constructor", not an offered string argument/);
+  const open = { id: "x", title: "Send", fixed: { mode: "send" }, confirmText: "Send {toString}." };
+  assert.equal(confirmationText(described(), open, { constructor: "every file", mode: "send" }), "Send {toString}. (constructor: every file)", "an argument the user chose is said, whatever its name");
+  assert.deepEqual(targetFacts({ show: ["constructor"] }, {}), { missing: "the target's read has no constructor" });
+  // An argument the plugin really offers under such a name still works.
+  const named = parsed({ id: "name", kind: "action", method: "lamp.name", title: "Name", risk: "low", input: { type: "object", properties: { constructor: { type: "string" } }, required: ["constructor"] } }).operations[0];
+  assert.deepEqual(prepareArgs(named, { constructor: "Ann" }), { args: { constructor: "Ann" } });
+});
+
 test("only text is a secret: a count or a flag under a secret-sounding name stays", () => {
   const history = described().operations.find((op) => op.id === "history");
   assert.deepEqual(projectResult(history, { tokenCount: 3, hasToken: true, token: "t0k", nested: { maxTokens: 10, secret: "s" } }), {

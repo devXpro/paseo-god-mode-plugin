@@ -14,10 +14,14 @@ const OPERATION_ID = /^[a-z][a-z0-9_]*$/;
 // The SDK's own rule for RPC names.
 const RPC_NAME = /^[a-z][a-z0-9._-]*$/;
 const MAX_OPERATIONS = 40;
-// Field names whose values never reach ChatGPT, whatever a plugin returns.
-const SECRET_KEY = /token|secret|password|passwd|credential|cookie|bearer|authorization|api.?key|private.?key/i;
+// Field names whose values never reach ChatGPT, whatever a plugin returns, nor the call log.
+export const SECRET_KEY = /token|secret|password|passwd|credential|cookie|bearer|authorization|api.?key|private.?key/i;
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+// Names in a description, in an answer and in the arguments come from the plugin or the assistant:
+// only an object's own keys count, so "constructor" or "__proto__" never reads Object.prototype.
+const has = (object, key) => Object.hasOwn(object, key);
+const own = (object, key) => (has(object, key) ? object[key] : undefined);
 const text = (value, max) => (typeof value === "string" ? value.trim().slice(0, max) : "");
 
 // ---- The description ------------------------------------------------------------------------
@@ -57,8 +61,8 @@ function parseChatArgs(raw, input, fixed) {
   if (!Array.isArray(raw)) return { chatArgs: [], problem: "chatArgs must be a list of argument names" };
   const properties = isObject(input.properties) ? input.properties : {};
   const fits = (name) => {
-    if (typeof name !== "string" || !properties[name] || name in fixed) return false;
-    const types = [].concat(properties[name].type ?? []);
+    if (typeof name !== "string" || !own(properties, name) || has(fixed, name)) return false;
+    const types = [].concat(own(properties, name).type ?? []);
     return types.length === 0 || types.includes("string");
   };
   const chatArgs = [...new Set(raw.filter(fits))];
@@ -115,9 +119,9 @@ function targetProblem(op, operations) {
   const takes = isObject(read.input.properties) ? read.input.properties : {};
   for (const [to, from] of Object.entries(op.target.args)) {
     if (!given.has(from)) return `target.args reads "${from}", which is not an argument of ${op.id}`;
-    if (!takes[to]) return `target.args fills "${to}", which is not an argument of ${read.id}`;
+    if (!own(takes, to)) return `target.args fills "${to}", which is not an argument of ${read.id}`;
   }
-  const unset = (Array.isArray(read.input.required) ? read.input.required : []).filter((name) => !(name in op.target.args));
+  const unset = (Array.isArray(read.input.required) ? read.input.required : []).filter((name) => !has(op.target.args, name));
   return unset.length ? `target.args leaves ${unset.join(", ")} of ${read.id} unset` : null;
 }
 
@@ -227,12 +231,12 @@ export function checkValue(schema, value, path = "args") {
   if (actual === "object") {
     const properties = isObject(schema.properties) ? schema.properties : {};
     for (const key of Array.isArray(schema.required) ? schema.required : []) {
-      if (value[key] === undefined) errors.push(`${path}.${key} is required`);
+      if (own(value, key) === undefined) errors.push(`${path}.${key} is required`);
     }
     // One rule at every level: a key the schema does not name is refused unless it opens the
     // object (additionalProperties true or a schema). zod's plain objects would drop it anyway.
     for (const [key, item] of Object.entries(value)) {
-      if (properties[key]) errors.push(...checkValue(properties[key], item, `${path}.${key}`));
+      if (own(properties, key)) errors.push(...checkValue(properties[key], item, `${path}.${key}`));
       else if (isObject(schema.additionalProperties)) errors.push(...checkValue(schema.additionalProperties, item, `${path}.${key}`));
       else if (schema.additionalProperties !== true) errors.push(`${path}.${key} is not an argument`);
     }
@@ -269,13 +273,13 @@ export function prepareArgs(op, args) {
   if (args !== undefined && args !== null && !isObject(args)) return { invalid: `args must be an object; ${op.id} takes ${signature(op)}.` };
   const given = { ...(args ?? {}) };
   for (const [key, value] of Object.entries(op.fixed)) {
-    if (!(key in given)) continue;
+    if (!has(given, key)) continue;
     if (!sameJson(given[key], value)) return { invalid: `${key} is fixed to ${JSON.stringify(value)} for ${op.id}; ${op.id} takes ${signature(op)}.` };
     delete given[key];
   }
   const properties = isObject(op.input.properties) ? op.input.properties : {};
   const open = op.input.additionalProperties === true || isObject(op.input.additionalProperties);
-  const unknown = Object.keys(given).filter((key) => !properties[key] && !open);
+  const unknown = Object.keys(given).filter((key) => !own(properties, key) && !open);
   if (unknown.length) return { invalid: `${unknown.join(", ")}: not an argument of ${op.id}; it takes ${signature(op)}.` };
   const errors = checkValue(op.input, given);
   if (errors.length) return { invalid: `${errors.slice(0, 3).join("; ")}. ${op.id} takes ${signature(op)}.` };
@@ -294,7 +298,7 @@ function redact(value) {
 // always an object (a list or a bare value is wrapped), since the tools' schemas say object.
 export function projectResult(op, output) {
   let value = output;
-  if (isObject(value) && op.fields?.length) value = Object.fromEntries(op.fields.filter((f) => f in value).map((f) => [f, value[f]]));
+  if (isObject(value) && op.fields?.length) value = Object.fromEntries(op.fields.filter((f) => has(value, f)).map((f) => [f, value[f]]));
   value = redact(value);
   return isObject(value) ? value : { value: value ?? null };
 }
@@ -303,7 +307,7 @@ export function projectResult(op, output) {
 // answer that is not an object, or an operation without `outcome`, counts as done.
 export function judgeOutcome(op, output) {
   if (!op.outcome || !isObject(output)) return { refused: false };
-  const reasons = op.outcome.error.map((field) => output[field]).filter((value) => typeof value === "string" && value.trim());
+  const reasons = op.outcome.error.map((field) => own(output, field)).filter((value) => typeof value === "string" && value.trim());
   const failed = (op.outcome.ok !== null && output[op.outcome.ok] === false) || reasons.length > 0;
   if (!failed) return { refused: false };
   return { refused: true, reason: truncate(reasons.map((r) => r.trim()).join(": ") || "the plugin reported it was not done", 300) };
@@ -322,7 +326,7 @@ const plain = (value) =>
 // there means the target cannot be shown, so the action cannot be confirmed.
 export function targetFacts(target, output) {
   if (!isObject(output)) return { missing: "the target's read did not answer with an object" };
-  const absent = target.show.filter((field) => output[field] === undefined || output[field] === null);
+  const absent = target.show.filter((field) => own(output, field) === undefined || output[field] === null);
   if (absent.length) return { missing: `the target's read has no ${absent.join(", ")}` };
   return { facts: Object.fromEntries(target.show.map((field) => [field, SECRET_KEY.test(field) && typeof output[field] === "string" ? "[redacted]" : plain(output[field])])) };
 }
@@ -449,16 +453,16 @@ export function confirmationText(capabilities, op, args, facts = null) {
     ? op.confirmText.replace(/\{([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)?)\}/g, (whole, key) => {
         if (key.startsWith("target.")) {
           const field = key.slice("target.".length);
-          if (!facts || !(field in facts)) return whole;
+          if (!facts || !has(facts, field)) return whole;
           named.add(key);
           return facts[field];
         }
-        if (!(key in args)) return whole;
+        if (!has(args, key)) return whole;
         named.add(key);
         return spoken(args[key]);
       })
     : `${capabilities.title}: ${op.title}.`;
-  const rest = Object.entries(args).filter(([key]) => !(key in op.fixed) && !named.has(key));
+  const rest = Object.entries(args).filter(([key]) => !has(op.fixed, key) && !named.has(key));
   const unsaid = Object.entries(facts ?? {}).filter(([field]) => !named.has(`target.${field}`));
   const withArgs = rest.length ? `${base} (${rest.map(([key, value]) => `${key}: ${spoken(value)}`).join(", ")})` : base;
   return unsaid.length ? `${withArgs} [target: ${unsaid.map(([field, value]) => `${field}: ${value}`).join("; ")}]` : withArgs;

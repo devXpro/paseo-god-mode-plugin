@@ -6,6 +6,44 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [Unreleased]
+
+### Security
+
+- **`send_message` and `start_chat` send no slash command.** A chat runs a command when it receives
+  the text `/name args`, the same message `run_slash_command` sends after its checks, so a message
+  whose first word was a command (`/heapdump`, `/model opus`, `/logout`, also after spaces or
+  invisible characters) ran it without them: no refusal list, no confirmation, no hold on a working
+  chat. Now `send_message` reads the chat's commands first and sends no message that begins with one
+  (an alias, a plugin's command also without its prefix, an MCP prompt also as `/server:prompt`, or a
+  name God Mode refuses or keeps an entry for in that provider): a command God Mode refuses answers
+  `unavailable` with the reason, any other `use_run_slash_command` with the `command`, and
+  `delivered: false` either way. When the chat's commands cannot be read (archived, Paseo cannot list
+  them or lists none, whatever the agent), no message that begins with `/name` is sent. `start_chat` starts nothing when the task begins with
+  `/name` (`use_run_slash_command`), since a chat that does not exist yet has no commands to read.
+  `send_message` still sends a message that only begins with a slash (`/tmp is full`), and both send
+  one whose first word is a path (`/Users/me/log.txt fails`) as before.
+- **The call log keeps no confirmation.** `get_logs` reads the log back to any signed-in assistant,
+  and it held the `confirmation` that `start_chat`, `run_slash_command` and `plugin_action` take, and
+  the `[confirmation …]` their answers give. Both are now written as `[redacted]`, and so is the whole
+  value (text, list or object) under an argument name that looks secret, at any depth of a plugin's
+  `args`.
+- **Names such as `constructor` and `__proto__` are only names.** A plugin's description and the
+  arguments sent to it are read by their own keys only: an argument called `constructor`,
+  `toString` or `__proto__` that the operation does not offer is refused instead of passing the
+  checks, and one an open schema takes is read out in the confirmation like any other. A message
+  that begins with `/constructor` or `/__proto__` is a message unless the chat lists such a command,
+  and a voice button's hotkey such as `cmd+constructor` is not a key.
+- **The release job keeps the token out of the checkout.** `actions/checkout` runs with
+  `persist-credentials: false`, so the scripts `npm ci` runs cannot read the job's token from
+  `.git/config`; only `gh release create` gets it.
+
+### Fixed
+
+- **`get_logs` reads 1 to 100 calls.** A `limit` of 0, or one that is not a number, read the whole
+  log, and a negative one nearly all of it; it is now a whole number from 1 to 100, 20 when it is
+  missing or 0.
+
 ## [1.7.0] - 2026-12-15
 
 What chats say is marked as other people's words, and a new chat asks before it runs without

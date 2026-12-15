@@ -37,13 +37,13 @@ export function parseHotkey(input: string): KeyPress | null {
     .filter(Boolean);
   if (parts.length === 0) return null;
   const key = parts[parts.length - 1]!;
-  const keyCode = KEY_CODES[key];
-  if (keyCode === undefined) return null;
+  // Own names only: "constructor" or "__proto__" would read Object.prototype.
+  if (!Object.hasOwn(KEY_CODES, key)) return null;
+  const keyCode = KEY_CODES[key]!;
   let flags = 0;
   for (const modifier of parts.slice(0, -1)) {
-    const flag = MODIFIER_FLAGS[modifier];
-    if (flag === undefined) return null;
-    flags |= flag;
+    if (!Object.hasOwn(MODIFIER_FLAGS, modifier)) return null;
+    flags |= MODIFIER_FLAGS[modifier]!;
   }
   // A bare letter would type into whatever app has focus; require a modifier
   // unless the key is a function key.

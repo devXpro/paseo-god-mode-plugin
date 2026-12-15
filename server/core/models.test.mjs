@@ -355,6 +355,20 @@ test("startChatOn: a default God Mode is given that turns prompts off asks first
   assert.equal(client.calls.filter((c) => c[0] === "create").length, 0);
 });
 
+test("startChatOn: a task that begins with a slash command starts nothing", async () => {
+  const client = fakeClient();
+  for (const prompt of ["/heapdump", "/model opus", "/logout", "  /heapdump", "\u200b/heapdump", "\ufeff\u2060 /logout", "/fewer-permission-prompts", "/tmp is full"]) {
+    const result = await startChatOn(client, { project: "god-mode-models", prompt });
+    assert.equal(result.data.outcome, "use_run_slash_command", prompt);
+    assert.equal(result.data.delivered, false, prompt);
+    assert.match(result.text, /^Nothing started: the task begins with \/[\w-]+, which the new chat's agent could run as a slash command/, prompt);
+  }
+  assert.deepEqual(client.calls, [], "nothing asked of Paseo, nothing created");
+  const path = await startChatOn(client, { project: "god-mode-models", prompt: "/Users/r/proxy/log.txt has the error, fix it" });
+  assert.equal(path.data.delivered, true);
+  assert.equal(client.calls.find((c) => c[0] === "create")[1].initialPrompt, "/Users/r/proxy/log.txt has the error, fix it");
+});
+
 test("listModelsOn reads the catalog Paseo offers everywhere, or one runtime's part of it", async () => {
   const client = fakeClient();
   const all = await listModelsOn(client, {});

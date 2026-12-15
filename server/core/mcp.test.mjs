@@ -337,7 +337,10 @@ test("the call rules are repeated where ChatGPT picks the tool", () => {
   assert.match(byName.send_message.inputSchema.properties.if_busy.description, /a plain "send it"/);
   assert.equal(byName.send_message.inputSchema.properties.again, undefined, "no dedupe switch: a new command always sends");
   assert.equal(byName.start_chat.inputSchema.properties.again, undefined);
-  assert.deepEqual(byName.send_message.outputSchema.properties.outcome.enum, ["not_waiting", "busy", "archived"]);
+  assert.deepEqual(byName.send_message.outputSchema.properties.outcome.enum, ["not_waiting", "busy", "archived", "use_run_slash_command", "unavailable"]);
+  assert.deepEqual(byName.start_chat.outputSchema.properties.outcome.enum, ["not_waiting", "needs_confirmation", "use_run_slash_command"]);
+  assert.match(byName.send_message.description, /slash commands \("\/compact"\) is NOT sent: use_run_slash_command means run it with run_slash_command instead/);
+  assert.match(byName.start_chat.description, /A task that begins with "\/name" starts nothing \(use_run_slash_command\)/);
   assert.match(byName.start_chat.description, /tell you to start it now/);
   assert.match(byName.start_chat.description, /One instruction = one chat: never start it twice/);
   assert.match(byName.start_chat.description, /do not poll/);
@@ -825,6 +828,34 @@ test("long arguments are cut before they reach the log", async () => {
   await createMcpHandler({ config: configured(), ops: fakeOps().ops, log })(call("send_message", { chat: "#a22524f", text: "x".repeat(2000) }));
   assert.ok(log.rows[0].args.length < 400);
   assert.equal(log.rows[0].ok, true);
+});
+
+test("the log keeps no confirmation and no secret-looking text, in the arguments or the answer", async () => {
+  const log = fakeLog();
+  const token = "mkq1w2e3.AbCdEf_GhIj-KlMn";
+  const { ops } = fakeOps({
+    runSlashCommand: () => ({ text: `Not run yet: /compact asks first. Call again plus this confirmation [confirmation ${token}].`, data: { outcome: "needs_confirmation", confirmation: token } }),
+  });
+  const handle = createMcpHandler({ config: configured(), ops, log, caller: { identified: true } });
+  await handle(call("run_slash_command", { chat: "#a22524f", command: "compact", confirmation: token }));
+  await handle(call("start_chat", { project: "proxy", prompt: "Refactor the parser.", mode: "bypassPermissions", confirmation: token }));
+  await handle(call("plugin_action", { plugin: "lamp", operation: "dim", args: { level: 3, api_key: "sk-live-1", nested: { password: "hunter2", note: "kept" } }, confirmation: token }));
+  await handle(call("plugin_action", { plugin: "lamp", operation: "dim", args: { api_keys: ["sk-list-1"], deep: { credentials: { user: "ann", pass: "pw-in-object" } } } }));
+  const logged = JSON.stringify(log.rows);
+  for (const secret of [token, "sk-live-1", "hunter2", "sk-list-1", "ann", "pw-in-object"]) assert.ok(!logged.includes(secret), secret);
+  assert.match(log.rows[0].args, /"confirmation":"\[redacted\]"/);
+  assert.match(log.rows[0].output, /plus this confirmation \[confirmation \[redacted\]\]\.$/);
+  assert.match(log.rows[1].args, /"prompt":"Refactor the parser\.","mode":"bypassPermissions","confirmation":"\[redacted\]"/);
+  assert.match(log.rows[2].args, /"args":\{"level":3,"api_key":"\[redacted\]","nested":\{"password":"\[redacted\]","note":"kept"\}\}/);
+  assert.match(log.rows[3].args, /"args":\{"api_keys":"\[redacted\]","deep":\{"credentials":"\[redacted\]"\}\}/, "a list or an object under such a name goes whole");
+});
+
+test("get_logs reads 1 to 100 calls, never the whole log for 0 or less", async () => {
+  const asked = [];
+  const log = { ...fakeLog(), recent: async (options) => (asked.push(options.limit), "") };
+  const handle = createMcpHandler({ config: readConfig({}), ops: fakeOps().ops, log });
+  for (const limit of [undefined, 0, -5, 1, 7.9, 100, 101, 1e9, "abc"]) await handle(call("get_logs", limit === undefined ? {} : { limit }));
+  assert.deepEqual(asked, [20, 20, 1, 1, 7, 100, 100, 100, 20]);
 });
 
 test("notifications get no body", async () => {

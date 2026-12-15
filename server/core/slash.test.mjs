@@ -10,11 +10,15 @@ import {
   compactionNote,
   confirmText,
   describeCommands,
+  exactCommand,
   filterCommands,
   findCommand,
+  leadingCommand,
   listText,
+  mcpPromptCommand,
   prepareCommandArgs,
   runRisk,
+  scopedCommands,
   splitCommand,
   withoutRepeatAfterCompaction,
 } from "./slash.mjs";
@@ -250,4 +254,37 @@ test("/model and /effort send the model to set_chat_model; /fast and /advisor st
     assert.match(c[name].reason, /change it in Paseo on the computer/, name);
     assert.doesNotMatch(c[name].reason, /set_chat_model/, `${name}: set_chat_model does not touch it`);
   }
+});
+
+test("a message's leading command is its first word when that is /name, and only an exact name is a command", () => {
+  assert.deepEqual(leadingCommand("/heapdump"), { name: "heapdump", args: "" });
+  assert.deepEqual(leadingCommand("  /model opus"), { name: "model", args: "opus" });
+  assert.deepEqual(leadingCommand("\n//compact keep the plan\nand the tests "), { name: "compact", args: "keep the plan\nand the tests" });
+  assert.deepEqual(leadingCommand("\u200b\u2060/logout"), { name: "logout", args: "" }, "hidden characters before the slash count as nothing");
+  assert.deepEqual(leadingCommand("\ufeff /model\u00a0opus"), { name: "model", args: "opus" });
+  for (const text of ["/Users/r/proxy is full", "/Users/x/file.txt fails", "/tmp/ is full", "check /heapdump", "", "/", " / model", "\u200b", undefined]) {
+    assert.equal(leadingCommand(text), null, String(text));
+  }
+  const catalog = describeCommands("claude", CLAUDE_LIST);
+  assert.equal(exactCommand(catalog, "/Code-Review").name, "code-review");
+  assert.equal(exactCommand(catalog, "review").name, "code-review", "an alias the chat does not list");
+  assert.equal(exactCommand(catalog, "heapdump").available, false, "a built-in the chat does not list");
+  assert.equal(exactCommand(catalog, "co"), null, "no guessing");
+  assert.equal(exactCommand(catalog, "tmp"), null);
+  for (const word of ["constructor", "__proto__", "/Constructor"]) assert.equal(exactCommand(catalog, word), null, word);
+  for (const provider of ["claude", "codex", "constructor", "__proto__"]) assert.equal(exactCommand(describeCommands(provider, []), "constructor"), null, provider);
+  const plugin = describeCommands("claude", [...CLAUDE_LIST, { name: "dm:dnd", description: "Run a campaign", argumentHint: "", kind: "skill" }]);
+  assert.deepEqual(scopedCommands(plugin, "/DND").map((e) => e.name), ["dm:dnd"]);
+  assert.deepEqual(scopedCommands(plugin, "nd"), [], "the whole name after the prefix");
+});
+
+const COMMANDS_FOR_MCP = [{ name: "mcp__github__pr", description: "Summarise a pull request (MCP)", argumentHint: "<number>", kind: "skill" }, { name: "gm-ping", description: "Ping", argumentHint: "", kind: "skill" }];
+
+test("mcpPromptCommand: mcp__server__prompt is the command /server:prompt, in any case, and nothing else is", () => {
+  const catalog = describeCommands("claude", COMMANDS_FOR_MCP);
+  assert.equal(mcpPromptCommand(catalog, "github:pr").name, "mcp__github__pr");
+  assert.equal(mcpPromptCommand(catalog, "/GitHub:PR").name, "mcp__github__pr");
+  assert.equal(mcpPromptCommand(catalog, "github:other"), null);
+  assert.equal(mcpPromptCommand(catalog, "gm-ping"), null);
+  assert.equal(mcpPromptCommand(catalog, ""), null);
 });

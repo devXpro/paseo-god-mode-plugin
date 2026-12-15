@@ -185,6 +185,16 @@ What is guaranteed:
 - **A working chat is not interrupted by surprise.** A command waits while the chat works; it stops
   the work only with `if_busy: "interrupt"`, which the rules allow only on the user's explicit yes,
   and a risky command's confirmation covers that interruption.
+- **No way around it through a message.** `send_message` sends no message whose first word (after
+  any spaces and invisible characters) is `/name` where the name is one the chat lists (also a
+  plugin's without its prefix), or one God Mode refuses or keeps an entry for in that chat's
+  provider (`/heapdump`, Codex's `/status`), whether or not the provider would run it: it answers
+  `unavailable` or `use_run_slash_command` instead. When the chat's commands cannot be read
+  (archived, Paseo cannot list them or lists none, whatever the agent), no `/name` is sent.
+  `start_chat` starts nothing when the task begins with `/name`. A first word with a further slash is
+  a path (`/Users/me/log.txt`) and goes through. A name the chat does not list and God Mode has no
+  entry for (a newer hidden built-in, a command's own alias that Paseo drops, `/constructor`) is
+  still sent as a message.
 
 What is not guaranteed: that the user said yes (the assistant's part), what a custom command does
 beyond its description, and that a command asks before acting: it runs with the chat's own permission
@@ -286,7 +296,11 @@ Mac's Paseo.
   `private key`) have text values redacted.
 - **The call log stays on the Mac.** Each tool call is a line in `~/.paseo/god-mode/calls.jsonl`: time,
   assistant, tool, arguments (each text cut to 300 characters), ok, duration, and the output or error
-  cut to 500. The latest 2000 calls are kept. `get_logs` reads it back.
+  cut to 500. The latest 2000 calls are kept. `get_logs` reads it back, 1 to 100 calls at a time, to
+  any signed-in assistant, so the log keeps no confirmation: the `confirmation` argument and the
+  `[confirmation …]` in an answer are written as `[redacted]`, and so is the whole value (text, list
+  or object) under an argument name that looks secret (the names above), at any depth of a plugin's
+  `args`.
 
 ## Errors and outcomes
 
@@ -301,7 +315,8 @@ Mac's Paseo.
 | A request that failed on the way | "Paseo request failed: …"; a write adds "Unknown whether it took effect: never say it did." |
 | A plugin that said it did not do it | `outcome: "refused"`, `delivered: false` and the reason (a read: `refused: true`). |
 | A busy agent | `send_message` answers `busy`, `delivered: false`, and asks whether to add the message to the current work or interrupt; `run_slash_command` answers `busy` and asks whether to interrupt. |
-| A slash command God Mode does not run | `run_slash_command` answers `unavailable`, `delivered: false`, with the reason and what to use instead. |
+| A slash command God Mode does not run | `run_slash_command` answers `unavailable`, `delivered: false`, with the reason and what to use instead; so does `send_message` when the message is that command. |
+| A slash command as a message | `send_message` whose text begins with one of the chat's commands answers `use_run_slash_command`, `delivered: false`, with `command`; `start_chat` whose task begins with `/name` answers the same and starts nothing. |
 | A tool the assistant remembers from an older version | "There is no tool …: the app is using an outdated tool list for God Mode. Tell the user to start a new chat; if that does not help, to reconnect God Mode." |
 | A revoked or expired sign-in | `401`; the assistant asks to connect God Mode again. |
 | A tool call over 30 seconds | "Paseo request failed: no answer within 30 s." |

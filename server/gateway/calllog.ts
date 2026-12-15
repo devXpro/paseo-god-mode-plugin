@@ -1,6 +1,6 @@
 // The call log behind get_logs: one JSON line per tool call in God Mode's data directory, newest last,
 // cut back to the latest MAX_LINES once it grows past TRIM_AT. The core trims arguments and outputs
-// before they get here, and nothing secret is in them.
+// before they get here, and redacts confirmations and secret-looking values.
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 

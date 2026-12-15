@@ -71,6 +71,25 @@ What one call does, in order:
 `read_chat` shows a done compaction as a line of the turn's text (`[context compacted from 32k
 tokens]`) and leaves out the previous output that Claude repeats after it.
 
+## Not through a message
+
+`send_message` and `start_chat` put their text on the same channel, so they send no command:
+
+- **`send_message`** reads the chat's commands when the message's first word (after any spaces and
+  invisible characters) is `/name`; a first word with a further slash is a path
+  (`/Users/me/log.txt`), not a name. If that name is one of the chat's commands, one it lists under
+  another name (`/review`), a plugin's command without its prefix (`/dnd` for `dm:dnd`), an MCP
+  prompt by its display name (`/github:pr` for `mcp__github__pr`), or one God Mode refuses or keeps
+  an entry for in the chat's provider (`/heapdump`, Codex's `/status`), nothing is sent: a command
+  God Mode refuses answers `unavailable` with the `reason`, any other `use_run_slash_command` with
+  the `command`, so the assistant runs it with `run_slash_command` and its checks. Only those names
+  count; `/tmp is full`, `/constructor` or a path is sent as a message. When the commands cannot be
+  read (an archived chat, Paseo cannot list them, or lists none, whatever the agent), a message that
+  begins with `/name` is not sent either (`unavailable`).
+- **`start_chat`** starts nothing when the task begins with `/name` (`use_run_slash_command`): the
+  new chat's commands cannot be read before it exists. Start it with the task in words, then run the
+  command there.
+
 ## Support by provider
 
 ### Claude Code
