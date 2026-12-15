@@ -6,7 +6,10 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
-## [Unreleased]
+## [1.7.0] - 2026-12-15
+
+What chats say is marked as other people's words, and a new chat asks before it runs without
+permission prompts: its default is the runtime's own mode that still asks.
 
 ### Security
 
