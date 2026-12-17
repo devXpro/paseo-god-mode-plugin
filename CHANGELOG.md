@@ -6,6 +6,41 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.8.0] - 2026-12-17
+
+The chat lists show what Paseo's sidebar shows: subagents working, background commands running and
+the schedules on each chat, so an assistant sees it without calling `read_activity` chat by chat.
+
+### Added
+
+- **Subagents and background commands in every chat line.** `list_chats`, `list_pinned_chats` and
+  `overview` say `2 subagent(s) working` and `1 background command(s) running` for each chat (in
+  `subagents_running` and `commands_running` too). A background command is a shell command or a
+  monitor the agent left running: the count on Paseo's "background tasks" pill, from the chat's own
+  snapshot, so it costs nothing. Subagents are asked only of chats at work or changed within the last
+  day; on a Paseo with 200 chats that is about 20 asked in milliseconds, against 8 s for all of them.
+- **Schedules on a chat.** A chat's line ends with its schedules and heartbeats: their name or the
+  start of their prompt, the cadence, and the next run or `paused` (`schedules` in the data). Finished
+  ones are left out; Paseo finishes a chat's schedules when it is archived.
+- **`list_chats` with `has`.** `has: "schedules"`, `"subagents"` or `"commands"` lists only the chats
+  with schedules, with subagents working or with background commands running, in one call ("which
+  chats have schedules?"). A scheduled chat beyond the 200 chats Paseo lists is read by its id.
+
+### Changed
+
+- **A chat at work is one whose agent, a subagent or a background command works.** `status: "running"`
+  of `list_chats`, the Running section of `overview` and `read_activity` without a chat take a chat
+  whose agent is done but whose subagents or commands still work. `read_activity` looks at every chat
+  changed within the last day (it was 12 chats of the last 3 hours). `archive_chat` leaves a chat with
+  background commands running alone, as it does one with subagents working: archiving stops them.
+
+### Fixed
+
+- **Subagents stuck as running in a closed chat.** Paseo marks the subagents it saw running as
+  canceled when it closes a chat, but one it never saw start (from before a restart of Paseo) keeps
+  "running" for good. A closed chat has no process for a subagent to run in, so such a one is now told
+  as `canceled`: `read_activity` no longer says it works, and it no longer holds `archive_chat` back.
+
 ## [1.7.1] - 2026-12-15
 
 ### Changed
