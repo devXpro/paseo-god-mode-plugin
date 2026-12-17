@@ -125,6 +125,8 @@ test("arguments: fixed ones are the plugin's, unknown ones and wrong values are 
   assert.match(prepareArgs(byId.dim, { level: 30 }).invalid, /args\.level must be 10 \| 50 \| 100/);
   assert.match(prepareArgs(byId.dim, {}).invalid, /args\.level is required/);
   assert.match(prepareArgs(byId.dim, { level: 10, colour: "red" }).invalid, /colour: not an argument of dim; it takes level: 10 \| 50 \| 100 \(required\)/);
+  assert.doesNotMatch(prepareArgs(byId.dim, { level: 10, colour: "red" }).invalid, /confirmation/);
+  assert.match(prepareArgs(byId.dim, { level: 10, confirmation: "tok" }).invalid, /^confirmation: not an argument of dim; .* confirmation goes beside plugin, operation and args, not inside args\.$/);
   assert.match(prepareArgs(byId.history, { days: 30 }).invalid, /at most 7/);
   assert.match(prepareArgs(byId.history, { days: 1.5 }).invalid, /must be integer/);
   assert.match(prepareArgs(byId.dim, "bright").invalid, /args must be an object/);

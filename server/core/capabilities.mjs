@@ -276,7 +276,9 @@ export function prepareArgs(op, args) {
   const properties = isObject(op.input.properties) ? op.input.properties : {};
   const open = op.input.additionalProperties === true || isObject(op.input.additionalProperties);
   const unknown = Object.keys(given).filter((key) => !properties[key] && !open);
-  if (unknown.length) return { invalid: `${unknown.join(", ")}: not an argument of ${op.id}; it takes ${signature(op)}.` };
+  // A confirmation put inside args is the usual slip on the second call of an action: say where it goes.
+  const misplaced = unknown.includes("confirmation") ? " confirmation goes beside plugin, operation and args, not inside args." : "";
+  if (unknown.length) return { invalid: `${unknown.join(", ")}: not an argument of ${op.id}; it takes ${signature(op)}.${misplaced}` };
   const errors = checkValue(op.input, given);
   if (errors.length) return { invalid: `${errors.slice(0, 3).join("; ")}. ${op.id} takes ${signature(op)}.` };
   return { args: { ...given, ...op.fixed } };

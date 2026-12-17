@@ -6,6 +6,18 @@ the MCP core behind it (up to 0.20 also the ChatGPT Site it published). It follo
 [Keep a Changelog](https://keepachangelog.com). Each `## [X.Y.Z]` section becomes the notes of the
 GitHub release vX.Y.Z.
 
+## [1.8.1] - 2026-12-17
+
+### Fixed
+
+- **Arguments a tool cannot take reach the model.** They were answered as a JSON-RPC protocol error,
+  which Claude showed as a bare "the tool failed (unavailable)", so the assistant made the same wrong
+  call again. They are now a tool result with `isError: true` starting `Not run:`, as the MCP spec
+  (2025-11-25, Tools, Error Handling) asks, and the model reads what to fix. Nothing runs, as before.
+- **A confirmation put inside `args` is told where it goes.** The second call of an action that asks
+  first said only "confirmation: not an argument"; it now adds that `confirmation` goes beside
+  `plugin`, `operation` and `args`.
+
 ## [1.8.0] - 2026-12-17
 
 The chat lists show what Paseo's sidebar shows: subagents working, background commands running and

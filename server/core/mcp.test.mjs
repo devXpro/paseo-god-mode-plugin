@@ -52,6 +52,8 @@ function fakeLog() {
 
 const rpc = (method, params) => ({ jsonrpc: "2.0", id: 1, method, params });
 const call = (name, args) => rpc("tools/call", { name, arguments: args });
+// Arguments a tool cannot take: a tool execution error the model reads, and nothing ran.
+const notRun = (answer) => answer.result?.isError === true && answer.result.content[0].text.startsWith("Not run: ");
 // The daemon as the gateway passes it; tests never connect, so url() and credential() are never read.
 const DAEMON = { url: () => "ws://127.0.0.1:6767/ws", credential: () => null, secret: SECRET };
 const configured = () => readConfig({ daemon: DAEMON });
@@ -441,7 +443,7 @@ test("read_chat, read_activity, list_chats, list_pinned_chats and search_message
   await handle(call("read_chat", { chat: "fleet", view: "thinking", turns: 2 }));
   assert.deepEqual(calls.at(-1).args, { chat: "fleet", view: "thinking", turn: 1, turns: 2, maxChars: undefined });
   const before = calls.length;
-  for (const view of ["turns", "search"]) assert.equal((await handle(call("read_chat", { chat: "fleet", view }))).error.code, -32602, view);
+  for (const view of ["turns", "search"]) assert.equal(notRun((await handle(call("read_chat", { chat: "fleet", view })))), true, view);
   assert.equal(calls.length, before, "removed views run nothing");
   await handle(call("read_activity", {}));
   assert.deepEqual(calls.at(-1), { name: "readActivity", url: DAEMON, args: { chat: undefined, maxChars: undefined } });
@@ -463,7 +465,7 @@ test("read_activity's offset is a whole number from 0 and goes with a chat; a ba
   const { ops, calls } = fakeOps();
   const handle = createMcpHandler({ config: configured(), ops });
   for (const args of [{ chat: "fleet", offset: -1 }, { chat: "fleet", offset: 1.5 }, { chat: "fleet", offset: "15" }, { offset: 15 }]) {
-    assert.equal((await handle(call("read_activity", args))).error.code, -32602, JSON.stringify(args));
+    assert.equal(notRun((await handle(call("read_activity", args)))), true, JSON.stringify(args));
   }
   assert.equal(calls.length, 0);
   await handle(call("read_activity", { offset: 0 }));
@@ -499,7 +501,7 @@ test("read_message passes its arguments through, and a bad one is a JSON-RPC err
     { chat: "fleet", message_id: "agent-x" },
     { chat: "fleet", message_id: "message-12" },
   ]) {
-    assert.equal((await handle(call("read_message", bad))).error.code, -32602, JSON.stringify(bad));
+    assert.equal(notRun((await handle(call("read_message", bad)))), true, JSON.stringify(bad));
   }
   assert.equal(calls.length, before, "bad arguments run nothing");
 });
@@ -543,7 +545,7 @@ test("start_chat opens in an existing workspace by its id or name, with a projec
     ],
   );
   for (const bad of [{ prompt: "run tests" }, { project: " ", workspace: " ", prompt: "run tests" }, { project: "proxy" }, { workspace: "Fleet map D" }]) {
-    assert.equal((await handle(call("start_chat", bad))).error?.code, -32602, JSON.stringify(bad));
+    assert.equal(notRun((await handle(call("start_chat", bad)))), true, JSON.stringify(bad));
   }
   assert.equal(calls.length, 2, "nothing ran for the bad calls");
 });
@@ -564,7 +566,7 @@ test("set_chat_model passes only what was asked, and nothing to change is a JSON
     "the site's defaults for new chats never reach a chat that exists",
   );
   for (const bad of [{ chat: "fleet" }, { chat: "fleet", model: " ", thinking: "" }, { chat: "fleet", model: 5 }, { model: "Opus 5.5" }, { chat: " ", model: "Opus 5.5" }]) {
-    assert.equal((await handle(call("set_chat_model", bad))).error?.code, -32602, JSON.stringify(bad));
+    assert.equal(notRun((await handle(call("set_chat_model", bad)))), true, JSON.stringify(bad));
   }
   assert.equal(calls.length, 3, "nothing ran for the bad calls");
 });
@@ -589,7 +591,7 @@ test("send_message passes if_archived on, and any other value is a JSON-RPC erro
       { chat: "fleet", text: "go on", ifBusy: undefined, ifArchived: undefined },
     ],
   );
-  assert.equal((await handle(call("send_message", { chat: "fleet", text: "go on", if_archived: "yes" }))).error.code, -32602);
+  assert.equal(notRun((await handle(call("send_message", { chat: "fleet", text: "go on", if_archived: "yes" })))), true);
   assert.equal(calls.length, 2);
 });
 
@@ -606,7 +608,7 @@ test("pin_chat passes a chat or a workspace id, and anything else is a JSON-RPC 
     ],
   );
   for (const bad of [{ chat: "fleet" }, { chat: "fleet", action: "toggle" }, { action: "pin" }, { chat: " ", action: "pin" }, { chat: "fleet", workspace_id: "wks_1", action: "pin" }]) {
-    assert.equal((await handle(call("pin_chat", bad))).error?.code, -32602, JSON.stringify(bad));
+    assert.equal(notRun((await handle(call("pin_chat", bad)))), true, JSON.stringify(bad));
   }
   assert.equal(calls.length, 2, "nothing ran for the bad calls");
 });
@@ -637,8 +639,8 @@ test("rename_chat and rename_workspace pass the name trimmed, and a missing or b
     ["rename_workspace", { workspace: "", new_name: "x" }],
   ]) {
     const refused = await handle(call(tool, bad));
-    assert.equal(refused.error?.code, -32602, JSON.stringify(bad));
-    assert.match(refused.error.message, /^Missing /, JSON.stringify(bad));
+    assert.equal(notRun(refused), true, JSON.stringify(bad));
+    assert.match(refused.result.content[0].text, /^Not run: Missing /, JSON.stringify(bad));
   }
   assert.equal(calls.length, 3, "nothing ran for the bad calls");
 });
@@ -659,17 +661,17 @@ test("read_approval and answer_questions pass their arguments, and bad answers a
     ],
   );
   for (const bad of [{ chat: "x", answers }, { request: "p", answers }, { chat: "x", request: "p" }, { chat: "x", request: "p", answers: [] }, { chat: "x", request: "p", answers: ["1"] }, { chat: "x", request: "p", answers: { question: "1" } }]) {
-    assert.equal((await handle(call("answer_questions", bad))).error?.code, -32602, JSON.stringify(bad));
+    assert.equal(notRun((await handle(call("answer_questions", bad)))), true, JSON.stringify(bad));
   }
-  assert.equal((await handle(call("read_approval", {}))).error?.code, -32602);
+  assert.equal(notRun((await handle(call("read_approval", {})))), true);
   assert.equal(calls.length, 3, "nothing ran for the bad calls");
 });
 
 test("missing required arguments are a JSON-RPC error and nothing runs", async () => {
   const { ops, calls } = fakeOps();
   const handle = createMcpHandler({ config: configured(), ops });
-  assert.equal((await handle(call("send_message", { chat: "x" }))).error.code, -32602);
-  assert.equal((await handle(call("search_messages", {}))).error.code, -32602);
+  assert.equal(notRun((await handle(call("send_message", { chat: "x" })))), true);
+  assert.equal(notRun((await handle(call("search_messages", {})))), true);
   assert.equal(calls.length, 0);
 });
 
@@ -745,9 +747,9 @@ test("slash command tools pass their arguments, and bad ones are a JSON-RPC erro
   );
   for (const bad of [{ chat: "fleet" }, { command: "compact" }, { chat: "fleet", command: "compact", if_busy: "steer" }, { chat: "fleet", command: "compact", args: { text: "x" } }]) {
     const answer = await handle(call("run_slash_command", bad));
-    assert.equal(answer.error?.code, -32602, JSON.stringify(bad));
+    assert.equal(notRun(answer), true, JSON.stringify(bad));
   }
-  assert.equal((await handle(call("list_slash_commands", {}))).error?.code, -32602);
+  assert.equal(notRun((await handle(call("list_slash_commands", {})))), true);
   assert.equal(calls.length, 3, "nothing ran for the bad calls");
 });
 
@@ -802,7 +804,7 @@ test("host goes to the operation with the daemon; blank means the main Mac and l
   assert.equal(calls[0].url.url(), DAEMON.url());
   assert.equal(calls[3].url, DAEMON, "no host: the daemon as configured");
   const bad = await handle(call("overview", { host: 7 }));
-  assert.equal(bad.error?.code, -32602);
+  assert.equal(notRun(bad), true);
   assert.equal(calls.length, 5, "nothing ran for a host that is not text");
 });
 
@@ -1221,12 +1223,12 @@ test("plugin_read and plugin_action pass their arguments; actions need a signed-
   await anonymous(call("plugin_read", { plugin: "lamp", operation: "state", args: { room: "desk" } }));
   await anonymous(call("plugin_read", { plugin: "lamp", operation: "log", offset: 8001 }));
   await anonymous(call("plugin_read", { plugin: "lamp", operation: "log", offset: -5 }));
-  assert.equal((await anonymous(call("plugin_read", { plugin: "lamp", args: [1] }))).error.code, -32602);
+  assert.equal(notRun((await anonymous(call("plugin_read", { plugin: "lamp", args: [1] })))), true);
   const refused = await anonymous(call("plugin_action", { plugin: "lamp", operation: "dim", args: { level: 10 } }));
   assert.equal(refused.result.isError, true);
   assert.match(refused.result.content[0].text, /signed-in user/);
   const signedIn = createMcpHandler({ config: configured(), ops, caller: { identified: true } });
-  assert.equal((await signedIn(call("plugin_action", { plugin: "lamp" }))).error.code, -32602, "an action needs its operation");
+  assert.equal(notRun((await signedIn(call("plugin_action", { plugin: "lamp" })))), true, "an action needs its operation");
   await signedIn(call("plugin_action", { plugin: "lamp", operation: "off", confirmation: "abc.def" }));
   assert.deepEqual(
     calls.map((c) => [c.name, c.args]),
@@ -1315,9 +1317,24 @@ test("show_images passes its arguments, hands the widget its _meta and keeps the
   assert.deepEqual(calls.at(-1).args, { chat: undefined, turn: undefined, image: undefined, count: undefined });
   const before = calls.length;
   for (const args of [{ turn: 0 }, { image: "2" }, { count: 1.5 }]) {
-    assert.equal((await handle(call("show_images", args))).error.code, -32602, JSON.stringify(args));
+    assert.equal(notRun((await handle(call("show_images", args)))), true, JSON.stringify(args));
   }
   assert.equal(calls.length, before, "bad numbers run nothing");
   const plain = await handle(call("list_chats", {}));
   assert.equal(plain.result._meta, undefined, "other tools carry no _meta");
+});
+
+test("arguments a tool cannot take reach the model as a tool error it can fix, not as a protocol error", async () => {
+  // The case that made Claude repeat itself: the confirmation passed inside a plugin's args.
+  const why = "confirmation: not an argument of hand_to_agent; it takes id: string (required).";
+  const { ops } = fakeOps({ pluginAction: () => ({ invalid: why }) });
+  const log = fakeLog();
+  const handle = createMcpHandler({ config: configured(), ops, log, caller: { identified: true } });
+
+  const answer = await handle(call("plugin_action", { plugin: "jobby", operation: "hand_to_agent", args: { id: "c1", confirmation: "tok" } }));
+  assert.equal(answer.error, undefined, "not a protocol error");
+  assert.equal(answer.result.isError, true);
+  assert.equal(answer.result.content[0].text, `Not run: ${why} Nothing was done; fix the arguments and call again.`);
+  assert.equal(log.rows.at(-1).ok, false);
+  assert.equal(log.rows.at(-1).error, why);
 });

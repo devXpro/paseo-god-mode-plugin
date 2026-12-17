@@ -95,8 +95,10 @@ A plugin with dropped operations gets one more line, `Dropped from its descripti
 
 ## Arguments
 
-Checked before anything is called; a refusal is a JSON-RPC error that says what the operation takes,
-such as `level: 10 | 50 | 100 (required) – Brightness in percent`.
+Checked before anything is called; a refusal is a tool result with `isError: true`, starting
+`Not run:`, that says what the operation takes, such as
+`level: 10 | 50 | 100 (required) – Brightness in percent`. It is not a JSON-RPC error, so the client
+hands it to the model, which can fix the call (MCP 2025-11-25, Tools, Error Handling).
 
 - `args` must be an object.
 - At every level, a key the schema does not name is refused unless that object's

@@ -1546,7 +1546,11 @@ export function createMcpHandler({ config, ops, log, caller }) {
         const args = rpc.params?.arguments ?? {};
         if (typeof args !== "object" || Array.isArray(args)) return fail(-32602, "Invalid arguments");
         const outcome = await callAndLog(name, args);
-        if (outcome.invalid) return fail(-32602, outcome.invalid);
+        // Arguments a tool cannot take are a tool execution error, not a protocol error, as the MCP
+        // spec (2025-11-25, Tools, Error Handling) asks: clients hand those to the model, which can
+        // fix the call. Claude showed the protocol error as a bare "the tool failed (unavailable)",
+        // so the same wrong call was simply made again.
+        if (outcome.invalid) return reply({ content: [{ type: "text", text: `Not run: ${outcome.invalid} Nothing was done; fix the arguments and call again.` }], isError: true });
         if (outcome.error) return reply({ content: [{ type: "text", text: outcome.error }], isError: true });
         return reply({
           content: [{ type: "text", text: outcome.text }],

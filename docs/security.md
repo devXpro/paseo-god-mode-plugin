@@ -292,7 +292,7 @@ Mac's Paseo.
 
 | Situation | What the assistant gets |
 | --- | --- |
-| Bad or missing arguments | A JSON-RPC error that says what the tool or the plugin operation takes. Nothing runs. |
+| Bad or missing arguments | A tool result with `isError: true`, starting `Not run:`, that says what the tool or the plugin operation takes. Nothing runs. |
 | A name that matches several things, or nothing | `needs_clarification` with candidates to ask the user about; for chats a `reason`, and for writes the text says nothing was done. |
 | `send_message` to an archived chat an active one now stands in for | `outcome: "archived"`, `delivered: false`, the active chats with its title in `same_title`. |
 | The Mac asleep or offline | The address does not answer, and the assistant reports that it cannot reach God Mode. Nothing runs. |
