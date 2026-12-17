@@ -14,10 +14,10 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
 
 | Tool | Kind | Arguments | What it is for |
 | --- | --- | --- | --- |
-| `overview` | read | `hours` | What is going on: chats waiting for an approval, running chats with their running subagents, chats finished with an unread reply, and the projects. |
+| `overview` | read | `hours` | What is going on: chats waiting for an approval, running chats (the agent, a subagent or a background command at work) with their running subagents, background commands and schedules, chats finished with an unread reply, and the projects. |
 | `list_hosts` | read | none | The user's Macs God Mode reaches: the main one, where God Mode runs, and the Macs connected to its Paseo, each with its name, `main`, and whether it is online or asleep. The names are what `host` takes. |
-| `list_chats` | read | `project`, `status` (running, waiting, new, all), `query`, `include_archived`, `limit` | Find chats by title, project or state that are not in the conversation yet. |
-| `list_pinned_chats` | read | `project`, `query` | The chats in the Pinned section at the top of Paseo's sidebar, across every project, latest pin first; also the way to a chat the user picks by its pin. |
+| `list_chats` | read | `project`, `status` (running, waiting, new, all), `has` (schedules, subagents, commands), `query`, `include_archived`, `limit` | Find chats by title, project or state that are not in the conversation yet. Each chat says how many subagents and background commands are working in it and which schedules are on it; `has` keeps only the chats with schedules, with subagents working or with background commands running. |
+| `list_pinned_chats` | read | `project`, `query` | The chats in the Pinned section at the top of Paseo's sidebar, across every project, latest pin first, each with its subagents and background commands at work and its schedules; also the way to a chat the user picks by its pin. |
 | `read_chat` | read | `chat`*, `view` (text, commands, thinking), `turn`, `turns`, `max_chars`, `offset` (commands) | What a chat said (the latest turn, or the last N at once), the commands it ran, or the agent's reasoning. A digest: it says what it cut and points to `read_message`; view commands pages a turn's earlier calls by `offset`. |
 | `read_message` | read | `chat`*, `role` (user, agent), `turn`, `message`, `mode` (head, tail, full), `size`, `offset`, `message_id` | The exact text of one message: all of it, only its start (`head`) or only its end (`tail`), in pages when it is long. See [Reading one message](#conventions). |
 | `read_activity` | read | `chat`, `offset` (with `chat`), `max_chars` | What an agent and its subagents are doing now, and how full its context window is; each subagent with its model and thinking effort, as Paseo observed them (null when it has not reported them). Naming a chat lists all of its subagents, the finished ones of earlier turns too, 15 per answer (`next_offset` gives the `offset` of the next ones); without `chat`, every chat at work, the first six subagents of each, finished ones only from its latest turn. A finished subagent's result is cut at 300 characters; its `result_id` reads the whole final message with `read_message`. |
@@ -231,7 +231,18 @@ and `get_logs` also takes `host`, the Mac it acts on (Other Macs, under [Convent
   message (Paseo keeps 60 characters of it). A chat's `name` field holds that name.
 - **States a model reads as done.** A chat line says `running`, `waiting for approval: …`,
   `waiting for an answer: …`, `finished, unread reply` (done since the user last looked), `error`
-  or `finished`.
+  or `finished`. A chat whose agent is done says what still works in it, as Paseo's sidebar does:
+  `2 subagent(s) working`, `1 background command(s) running` (a shell command or monitor the agent
+  left running; Paseo's "background tasks"). Such a chat counts as running for `status: "running"`,
+  `overview` and `read_activity`. The lists ask only chats at work or changed within the last day for
+  their subagents, since Paseo's chat list does not count them and asking a chat it has not loaded
+  takes seconds. A closed chat has no subagent working: one Paseo never saw finish, from before a
+  restart of Paseo, is told as `canceled`.
+- **Schedules on a chat.** The lists end a chat's line with its schedules (Paseo's schedules and
+  heartbeats that prompt that chat): `2 schedule(s): "Morning digest" (cron 0 9 * * * Europe/Warsaw,
+  next in 3 h 0 min); "Check the CI…" (every 10 min, paused)`. A finished schedule is left out, and
+  Paseo finishes a chat's schedules when the chat is archived; one that starts a new chat on each run
+  belongs to no chat and is not shown.
 - **Writes say whether they arrived.** `start_chat`, `send_message`, `answer_questions` and
   `run_slash_command` answer `delivered: true` when the message reached the agent;
   `send_message` and `run_slash_command` answer `busy` with `delivered: false` when the chat was

@@ -120,9 +120,12 @@ const COMMANDS_SHOWN = 8;
 const MAX_TURNS = 10;
 const SEARCH_SCAN = { default: 20, max: 50 };
 const SEARCH_CONCURRENCY = 8;
-// read_activity without a chat: which chats to ask for subagents, and how many subagents to show.
-const ACTIVITY_SCAN = 12;
-const ACTIVITY_RECENT_MS = 3 * 3_600_000;
+// Which chats are asked for their subagents: Paseo's chat list does not count them, and asking a chat
+// it has not loaded takes seconds. Only a chat at work or changed lately is asked; a subagent quietly
+// working in a chat nobody touched for a day is let go (measured on a live Paseo with 200 chats: about
+// 20 asked in milliseconds, against 8 s for all of them).
+const SUBAGENTS_FRESH_MS = 24 * 3_600_000;
+// read_activity without a chat: how many subagents of each chat to show.
 const SUBAGENTS_SHOWN = 6;
 // read_activity for a named chat: how many of its subagents one answer lists, each with its result,
 // so that an answer stays within the size known to reach the model whole.
@@ -321,6 +324,10 @@ function toChat({ agent, project }) {
     // What it runs on, as Paseo's own chat list reports it (the runtime's report first).
     model: agent.runtimeInfo?.model ?? agent.model ?? null,
     thinking: agent.effectiveThinkingOptionId ?? agent.thinkingOptionId ?? null,
+    // Background commands of the chat still running now: the count on Paseo's "background tasks"
+    // pill. Paseo counts only running ones (a heartbeat never counts); a daemon that predates the
+    // running count gives only the total.
+    commandsRunning: agent.backgroundWork ? (agent.backgroundWork.runningCount ?? agent.backgroundWork.count ?? 0) : 0,
   };
 }
 
@@ -423,110 +430,178 @@ function section(title, chats, limit, now) {
 }
 
 const isRunning = (c) => ["running", "initializing"].includes(c.status);
+// A chat at work: its agent, a subagent or a background command of it.
+const isWorking = (c) => isRunning(c) || c.subagentsRunning > 0 || c.commandsRunning > 0;
 const isWaiting = (c) => c.permissions.length > 0 || c.attention === "permission";
 
 // The chat's Claude Task/Agent subagents (Paseo's provider subagents). An archived chat or one the
-// daemon cannot load simply has none.
-async function listSubagents(client, chatId) {
+// daemon cannot load simply has none. A closed chat has no process for a subagent to run in: Paseo
+// marks the ones it saw running as canceled when it closes a chat, but one it never saw start (from
+// before a restart of Paseo) keeps "running" for good. Such a one is told as canceled.
+async function listSubagents(client, chat) {
+  let subagents;
   try {
-    return (await client.listProviderSubagents(chatId)).subagents ?? [];
+    subagents = (await client.listProviderSubagents(chat.id)).subagents ?? [];
   } catch {
     return [];
   }
+  return chat.status === "closed" ? subagents.map((s) => (s.status === "running" ? { ...s, status: "canceled" } : s)) : subagents;
 }
 
+// Whether a chat is asked for its subagents (see SUBAGENTS_FRESH_MS). A closed chat has none working.
+const fresh = (c, now) => c.status !== "closed" && (isRunning(c) || c.commandsRunning > 0 || now - Date.parse(c.updatedAt) < SUBAGENTS_FRESH_MS);
+
 // Marks how many subagents are working in each chat. A turn can end while backgrounded subagents
-// keep going, so an idle chat may still be working.
-async function countSubagents(client, chats) {
+// keep going, so an idle chat may still be working. A chat that is not fresh counts none.
+async function countSubagents(client, chats, now = Date.now()) {
   await mapLimit(chats, SEARCH_CONCURRENCY, async (c) => {
-    const subagents = await listSubagents(client, c.id);
+    if (!fresh(c, now)) {
+      c.subagentsRunning = 0;
+      return;
+    }
+    const subagents = await listSubagents(client, c);
     c.subagents = subagents;
     c.subagentsRunning = subagents.filter((s) => s.status === "running").length;
   });
 }
 
-export async function overview(target, { hours = 12 } = {}) {
-  return withDaemon(target, async (client) => {
-    const [projects, chats] = await Promise.all([fetchProjects(client), fetchChats(client)]);
-    const now = Date.now();
-    const since = now - hours * 3_600_000;
-    const waiting = chats.filter(isWaiting);
-    const busy = chats.filter((c) => !isWaiting(c) && isRunning(c));
-    const recent = chats.filter((c) => !isWaiting(c) && !isRunning(c) && c.attention && Date.parse(c.updatedAt) >= since);
-    await countSubagents(client, [...busy.slice(0, 8), ...recent.slice(0, 8)]);
-    const running = [...busy, ...recent.filter((c) => c.subagentsRunning > 0)];
-    const replies = recent.filter((c) => !(c.subagentsRunning > 0));
-    const perProject = projects.map((p) => ({ name: p.name, chats: chats.filter((c) => c.project === p.name).length }));
-    const summary =
-      waiting.length + running.length + replies.length === 0
-        ? "Nothing needs the user right now and no chat is running."
-        : `${waiting.length} waiting for the user, ${running.length} running, ${replies.length} with a new reply or error.`;
-    const text = [
-      summary,
-      ...section("Waiting for the user", waiting, 8, now),
-      ...section("Running", running, 8, now),
-      ...section(`New replies and errors, last ${hours} h`, replies, 8, now),
-      `Projects (chats): ${perProject.map((p) => `${p.name} (${p.chats})`).join(", ")}`,
-    ].join("\n");
-    const data = {
-      summary,
-      hours,
-      waiting: waiting.map((c) => chatData(c, now)),
-      running: running.map((c) => chatData(c, now)),
-      new: replies.map((c) => chatData(c, now)),
-      projects: perProject,
-    };
-    return { text, data };
-  });
+// Paseo's schedules that still fire, by the chat they prompt: heartbeats too. A finished schedule is
+// left out, and so is every schedule of an archived chat, since Paseo finishes those on archiving.
+// One that starts a new chat each run belongs to no chat. Null when this Paseo cannot list them.
+async function fetchSchedules(client) {
+  let schedules;
+  try {
+    ({ schedules } = await client.scheduleList());
+  } catch {
+    return null;
+  }
+  const byChat = new Map();
+  for (const s of schedules ?? []) {
+    if (s.target?.type !== "agent" || s.status === "completed") continue;
+    byChat.set(s.target.agentId, [...(byChat.get(s.target.agentId) ?? []), s]);
+  }
+  return byChat;
+}
+
+// What is at work in each chat beyond its agent: working subagents and the schedules on it. Returns
+// the schedules by chat (null when unknown), for chats a schedule names that are not among these.
+async function addActivity(client, chats) {
+  const [byChat] = await Promise.all([fetchSchedules(client), countSubagents(client, chats)]);
+  for (const c of chats) c.schedules = byChat ? (byChat.get(c.id) ?? []) : undefined;
+  return byChat;
+}
+
+export async function overview(target, args = {}) {
+  return withDaemon(target, (client) => overviewOn(client, args));
+}
+
+// overview over an open connection (tests drive it with a fake client).
+export async function overviewOn(client, { hours = 12 } = {}) {
+  const [projects, chats] = await Promise.all([fetchProjects(client), fetchChats(client)]);
+  const now = Date.now();
+  const since = now - hours * 3_600_000;
+  await addActivity(client, chats);
+  const waiting = chats.filter(isWaiting);
+  const running = chats.filter((c) => !isWaiting(c) && isWorking(c));
+  const replies = chats.filter((c) => !isWaiting(c) && !isWorking(c) && c.attention && Date.parse(c.updatedAt) >= since);
+  const perProject = projects.map((p) => ({ name: p.name, chats: chats.filter((c) => c.project === p.name).length }));
+  const summary =
+    waiting.length + running.length + replies.length === 0
+      ? "Nothing needs the user right now and no chat is running."
+      : `${waiting.length} waiting for the user, ${running.length} running, ${replies.length} with a new reply or error.`;
+  const text = [
+    summary,
+    ...section("Waiting for the user", waiting, 8, now),
+    ...section("Running", running, 8, now),
+    ...section(`New replies and errors, last ${hours} h`, replies, 8, now),
+    `Projects (chats): ${perProject.map((p) => `${p.name} (${p.chats})`).join(", ")}`,
+  ].join("\n");
+  const data = {
+    summary,
+    hours,
+    waiting: waiting.map((c) => chatData(c, now)),
+    running: running.map((c) => chatData(c, now)),
+    new: replies.map((c) => chatData(c, now)),
+    projects: perProject,
+  };
+  return { text, data };
 }
 
 const STATUS_FILTERS = {
-  running: isRunning,
+  running: isWorking,
   waiting: isWaiting,
   new: (c) => c.attention === "finished" || c.attention === "error",
   all: () => true,
 };
 
-export async function listChats(target, { project, status = "all", query, includeArchived = false, limit = 10 } = {}) {
-  return withDaemon(target, async (client) => {
-    let scope = "all projects";
-    let projectName = null;
-    if (project) {
-      const picked = pickProject(await fetchProjects(client), project);
-      if (picked.ask) return picked.ask;
-      projectName = picked.project.name;
-      scope = projectName;
+// list_chats' has: chats with something of theirs at work or set up.
+const HAS_FILTERS = {
+  schedules: { keep: (c) => c.schedules?.length > 0, words: "with schedules" },
+  subagents: { keep: (c) => c.subagentsRunning > 0, words: "with subagents working" },
+  commands: { keep: (c) => c.commandsRunning > 0, words: "with background commands running" },
+};
+
+export async function listChats(target, args = {}) {
+  return withDaemon(target, (client) => listChatsOn(client, args));
+}
+
+// list_chats over an open connection (tests drive it with a fake client).
+export async function listChatsOn(client, { project, status = "all", query, includeArchived = false, limit = 10, has } = {}) {
+  let scope = "all projects";
+  let projectName = null;
+  if (project) {
+    const picked = pickProject(await fetchProjects(client), project);
+    if (picked.ask) return picked.ask;
+    projectName = picked.project.name;
+    scope = projectName;
+  }
+  let chats =
+    query || includeArchived
+      ? markAlone(await fetchChatHistory(client, { query, includeArchived, limit: CHAT_PAGE }), await fetchChats(client))
+      : await fetchChats(client);
+  // Paseo matches words as typed; spoken inflections ("флоту") fall back to
+  // our own word matching over active chats.
+  if (query && chats.length === 0) {
+    const found = resolve(await fetchChats(client), query, { text: (c) => `${c.title} ${c.workspace ?? ""}` });
+    chats = found.match ? [found.match] : found.candidates;
+  }
+  const byChat = await addActivity(client, chats);
+  const filter = HAS_FILTERS[has];
+  if (filter && has === "schedules") {
+    if (!byChat) return { text: "This Mac's Paseo does not list schedules; it needs an update for that.", data: { scope, query: query ?? null, include_archived: includeArchived, total: 0, chats: [] } };
+    // A schedule's chat can lie beyond the chats Paseo listed (it gives the latest CHAT_PAGE): read it by id.
+    if (!query) {
+      const listed = new Set(chats.map((c) => c.id));
+      const beyond = (await mapLimit([...byChat.keys()].filter((id) => !listed.has(id)), SEARCH_CONCURRENCY, (id) => client.fetchAgent(id).catch(() => null)))
+        .filter(Boolean)
+        .map(toChat)
+        .filter((c) => includeArchived || !c.archived);
+      await addActivity(client, beyond);
+      chats = [...chats, ...beyond];
     }
-    let chats =
-      query || includeArchived
-        ? markAlone(await fetchChatHistory(client, { query, includeArchived, limit: CHAT_PAGE }), await fetchChats(client))
-        : await fetchChats(client);
-    // Paseo matches words as typed; spoken inflections ("флоту") fall back to
-    // our own word matching over active chats.
-    if (query && chats.length === 0) {
-      const found = resolve(await fetchChats(client), query, { text: (c) => `${c.title} ${c.workspace ?? ""}` });
-      chats = found.match ? [found.match] : found.candidates;
-    }
-    if (projectName) chats = chats.filter((c) => c.project === projectName);
-    chats = chats.filter(STATUS_FILTERS[status] ?? STATUS_FILTERS.all);
-    const now = Date.now();
-    const shown = chats.slice(0, limit);
-    const data = {
-      scope,
-      query: query ?? null,
-      include_archived: includeArchived,
-      total: chats.length,
-      chats: shown.map((c) => chatData(c, now)),
-    };
-    if (chats.length === 0) {
-      const what = status === "all" ? "" : `${status} `;
-      return { text: `No ${what}chats in ${scope}${query ? ` matching "${query}"` : ""}.`, data };
-    }
-    const more = chats.length > limit ? `\n… ${chats.length - limit} more; narrow it with project, status or query.` : "";
-    // Steers the next call to an id it already has instead of another lookup.
-    const hint = "\nPass a chat's [id …] to the next tool; no need to list again.";
-    return { text: `${chats.length} chat(s) in ${scope}:\n${shown.map((c) => chatLine(c, now)).join("\n")}${more}${hint}`, data };
-  });
+  }
+  if (projectName) chats = chats.filter((c) => c.project === projectName);
+  chats = chats.filter(STATUS_FILTERS[status] ?? STATUS_FILTERS.all);
+  if (filter) chats = chats.filter(filter.keep);
+  const now = Date.now();
+  const shown = chats.slice(0, limit);
+  const data = {
+    scope,
+    query: query ?? null,
+    include_archived: includeArchived,
+    ...(filter ? { has } : {}),
+    total: chats.length,
+    chats: shown.map((c) => chatData(c, now)),
+  };
+  const what = filter ? ` ${filter.words}` : "";
+  if (chats.length === 0) {
+    const state = status === "all" ? "" : `${status} `;
+    return { text: `No ${state}chats${what} in ${scope}${query ? ` matching "${query}"` : ""}.`, data };
+  }
+  const more = chats.length > limit ? `\n… ${chats.length - limit} more; narrow it with project, status or query.` : "";
+  // Steers the next call to an id it already has instead of another lookup.
+  const hint = "\nPass a chat's [id …] to the next tool; no need to list again.";
+  return { text: `${chats.length} chat(s)${what} in ${scope}:\n${shown.map((c) => chatLine(c, now)).join("\n")}${more}${hint}`, data };
 }
 
 // The rows of Paseo's sidebar: every workspace, page by page, since Paseo filters them by neither
@@ -613,6 +688,9 @@ export async function listPinnedChats(target, args = {}) {
 // with its active chats, newest first, in one project when asked.
 export async function listPinnedChatsOn(client, { project, query } = {}) {
   const [projects, workspaces, chats] = await Promise.all([project ? fetchProjects(client) : [], fetchPinned(client), fetchChats(client)]);
+  // Only the chats of pinned rows are asked about their subagents and schedules.
+  const pinnedIds = new Set(workspaces.map((w) => w.id));
+  await addActivity(client, chats.filter((c) => pinnedIds.has(c.workspaceId)));
   let scope = "all projects";
   if (project) {
     const picked = pickProject(projects, project);
@@ -1124,7 +1202,7 @@ const SUBAGENT_PAGES = 4;
 // words in it turns up. It belongs to the subagent, so it has no turn of the chat.
 async function subagentMessage(client, agentId, id) {
   const missing = { missing: `The chat has no subagent ${subagentRef(id)}.` };
-  const subagent = (await listSubagents(client, agentId)).find((s) => s.id === id);
+  const subagent = (await listSubagents(client, { id: agentId })).find((s) => s.id === id);
   if (!subagent) return missing;
   const title = subagent.title || "subagent";
   let before = null;
@@ -1285,7 +1363,7 @@ export async function showImages(target, args = {}) {
 // latest turn. Every subagent listed is read in detail (current step, result).
 async function activityOf(client, chat, { known, offset } = {}) {
   const [subagents, prompts, tail] = await Promise.all([
-    known ?? listSubagents(client, chat.id),
+    known ?? listSubagents(client, chat),
     client.listAgentTimelinePrompts(chat.id).then((r) => r.prompts ?? []).catch(() => []),
     isRunning(chat) ? client.fetchAgentTimeline(chat.id, { direction: "tail", limit: 40, projection: "projected" }).catch(() => null) : null,
   ]);
@@ -1339,16 +1417,15 @@ export async function readActivityOn(client, { chat, maxChars, offset } = {}) {
     return marked(withNote({ text: truncate(activityText(activity), besideNote(clamp(maxChars ?? 6000, 200, 6000))), data: { summary, chats: [activity] } }, picked.note));
   }
   const max = clamp(maxChars ?? 1500, 200, 6000);
-  const now = Date.now();
-  const candidates = chats.filter((c) => isRunning(c) || now - Date.parse(c.updatedAt) < ACTIVITY_RECENT_MS).slice(0, ACTIVITY_SCAN);
-  await countSubagents(client, candidates);
-  const working = candidates.filter((c) => isRunning(c) || c.subagentsRunning > 0);
+  await countSubagents(client, chats);
+  const working = chats.filter(isWorking);
   if (working.length === 0) {
-    return { text: "No agent or subagent is working right now.", data: { summary: "Nothing is working right now.", chats: [] } };
+    return { text: "No agent, subagent or background command is working right now.", data: { summary: "Nothing is working right now.", chats: [] } };
   }
   const activities = await Promise.all(working.map((c) => activityOf(client, c, { known: c.subagents })));
   const helpers = activities.reduce((n, a) => n + a.subagents_running, 0);
-  const summary = `${activities.length} chat(s) working, ${helpers} subagent(s) running.`;
+  const commands = working.reduce((n, c) => n + c.commandsRunning, 0);
+  const summary = `${activities.length} chat(s) working, ${helpers} subagent(s) running${commands ? `, ${commands} background command(s) running` : ""}.`;
   return marked({ text: truncate([summary, ...activities.map(activityText)].join("\n"), besideNote(max)), data: { summary, chats: activities } });
 }
 
@@ -1690,9 +1767,9 @@ export async function archiveChatOn(client, { chat } = {}) {
   if (target.archived) {
     return { text: `${chatLine(target)}\nIt is already archived; nothing changed.`, data: { ...ids, outcome: "already_archived", done: false } };
   }
-  const helpers = (await listSubagents(client, target.id)).filter((s) => s.status === "running").length;
-  if (isRunning(target) || helpers > 0) {
-    const what = isRunning(target) ? "its agent is working" : `${helpers} subagent(s) are working`;
+  const helpers = (await listSubagents(client, target)).filter((s) => s.status === "running").length;
+  if (isRunning(target) || helpers > 0 || target.commandsRunning > 0) {
+    const what = isRunning(target) ? "its agent is working" : helpers > 0 ? `${helpers} subagent(s) are working` : `${target.commandsRunning} background command(s) are running`;
     return {
       text: `Not archived: ${namedChat(target)} is busy, ${what}, and archiving would interrupt it. Tell the user; it can be archived once it is done, or after stop_chat if they want it stopped.`,
       data: { ...ids, outcome: "busy", done: false },

@@ -79,6 +79,9 @@ const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 const nullableString = { type: ["string", "null"] };
 const time = { type: ["string", "null"], format: "date-time", description: "ISO 8601, UTC." };
 
+// list_chats' has: what a chat must have to be listed.
+const LIST_HAS = ["schedules", "subagents", "commands"];
+
 const CHAT_OUT = {
   type: "object",
   properties: {
@@ -99,7 +102,23 @@ const CHAT_OUT = {
     updated_ago: nullableString,
     created_at: time,
     archived: { type: "boolean" },
-    subagents_running: { type: "integer", description: "Subagents of this chat working now; given by overview and read_activity." },
+    subagents_running: { type: "integer", description: "Subagents of this chat working now; given by the chat lists, overview and read_activity." },
+    commands_running: { type: "integer", description: "Background commands of this chat running now (Paseo's background tasks): a shell command or a monitor the agent left running." },
+    schedules: {
+      type: "array",
+      description: "Paseo's schedules on this chat that still fire (heartbeats too), each a prompt sent to the chat on a cadence; given by the chat lists and overview.",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          name: { type: "string", description: "Its name, else the start of its prompt." },
+          status: { type: "string", description: "active or paused." },
+          cadence: { type: "string", description: 'For example "every 10 min" or "cron 0 9 * * * Europe/Warsaw".' },
+          next_run_at: time,
+          text: { type: "string", description: "The schedule in a few words, as the text gives it." },
+        },
+      },
+    },
     context: {
       type: "object",
       description: "How full the agent's context window is, as Paseo's context meter shows it. Absent when Paseo does not know yet: after a restart of Paseo, until the agent's next turn.",
@@ -604,12 +623,13 @@ export const TOOLS = [
   {
     name: "list_chats",
     description:
-      "Use this only to find chats by title, project or state when they are not in this conversation yet (\"which chats are in sends?\", \"which ones are running?\"). If you already have the chat, skip this: the other tools take its id or its name directly and resolve a name themselves. query uses Paseo's own search over chat title, workspace, branch and project. For what was said inside chats use search_messages.",
+      "Use this only to find chats by title, project or state when they are not in this conversation yet (\"which chats are in sends?\", \"which ones are running?\", \"which chats have schedules?\"). If you already have the chat, skip this: the other tools take its id or its name directly and resolve a name themselves. query uses Paseo's own search over chat title, workspace, branch and project. Each chat comes with its subagents working, its background commands running and its schedules, so no read_activity is needed to see them. For what was said inside chats use search_messages.",
     inputSchema: {
       type: "object",
       properties: {
         project: PROJECT,
-        status: { type: "string", enum: ["running", "waiting", "new", "all"], description: "waiting = needs an approval; new = finished with an unread reply, or an error." },
+        status: { type: "string", enum: ["running", "waiting", "new", "all"], description: "running = its agent, a subagent or a background command is working; waiting = needs an approval; new = finished with an unread reply, or an error." },
+        has: { type: "string", enum: LIST_HAS, description: "Only chats with schedules on them, with subagents working now, or with background commands running now." },
         query: { type: "string", description: "Words from the chat's title, workspace, branch or project." },
         include_archived: INCLUDE_ARCHIVED,
         limit: { type: "integer", minimum: 1, maximum: 30 },
@@ -619,6 +639,7 @@ export const TOOLS = [
       scope: { type: "string" },
       query: nullableString,
       include_archived: { type: "boolean" },
+      has: { type: "string" },
       total: { type: "integer" },
       chats: { type: "array", items: CHAT_OUT },
     }),
@@ -627,7 +648,7 @@ export const TOOLS = [
   {
     name: "list_pinned_chats",
     description:
-      "Use this when the user asks about pinned chats, the Pinned section at the top of Paseo's sidebar (\"what's pinned?\", \"my pinned chats in proxy\"). Also call it first when the user picks a chat by its pin (\"read the pinned chat in proxy\"): pinned is not a name, so the other tools cannot find it; then pass the chat's id to read_chat or the tool asked for, and if several pinned chats fit, ask which. One call returns every pinned row across projects, latest pin first, each with its active chats and their ids. Paseo pins a workspace: a row usually holds one chat, sometimes none or several.",
+      "Use this when the user asks about pinned chats, the Pinned section at the top of Paseo's sidebar (\"what's pinned?\", \"my pinned chats in proxy\"). Also call it first when the user picks a chat by its pin (\"read the pinned chat in proxy\"): pinned is not a name, so the other tools cannot find it; then pass the chat's id to read_chat or the tool asked for, and if several pinned chats fit, ask which. One call returns every pinned row across projects, latest pin first, each with its active chats and their ids. Paseo pins a workspace: a row usually holds one chat, sometimes none or several. Each chat comes with its subagents working, its background commands running and its schedules.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1279,12 +1300,14 @@ async function dispatch(name, args, config, ops, log, caller) {
     case "list_hosts":
       return ops.listHosts(config.daemon);
     case "list_chats":
+      if (args.has !== undefined && !LIST_HAS.includes(args.has)) return { invalid: `has must be one of ${LIST_HAS.join(", ")}.` };
       return ops.listChats(target, {
         project: args.project,
         status: args.status,
         query: args.query,
         includeArchived: Boolean(args.include_archived),
         limit: args.limit ?? 10,
+        ...(args.has ? { has: args.has } : {}),
       });
     case "list_pinned_chats":
       return ops.listPinnedChats(target, { project: args.project || undefined, query: args.query || undefined });

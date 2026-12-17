@@ -3,7 +3,7 @@
 //
 //   node server/core/probe.mjs overview [--hours 12]
 //   node server/core/probe.mjs hosts
-//   node server/core/probe.mjs chats [--project P] [--status running|waiting|new|all] [--query Q] [--archived]
+//   node server/core/probe.mjs chats [--project P] [--status running|waiting|new|all] [--has schedules|subagents|commands] [--query Q] [--archived]
 //   node server/core/probe.mjs pinned [--project P] [--query Q]
 //   node server/core/probe.mjs read <chat> [--view text|commands|thinking] [--turn 1] [--turns 3] [--max N]
 //   node server/core/probe.mjs message <chat> [--role user|agent] [--turn 1] [--message N] [--id ID] [--mode head|tail|full] [--size N] [--offset N]
@@ -70,6 +70,7 @@ const { values, positionals } = parseArgs({
     hours: { type: "string" },
     project: { type: "string" },
     status: { type: "string" },
+    has: { type: "string" },
     query: { type: "string" },
     archived: { type: "boolean" },
     view: { type: "string" },
@@ -115,6 +116,7 @@ const operations = {
     listChats(daemon, {
       project: values.project,
       status: values.status,
+      has: values.has,
       query: values.query,
       includeArchived: Boolean(values.archived),
       limit: number(values.limit, 10),

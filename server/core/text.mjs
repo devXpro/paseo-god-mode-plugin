@@ -79,9 +79,10 @@ export function resolve(items, query, { id = (x) => x.id, text = (x) => x.name }
 }
 
 // For reads: of the chats a reference could mean ("the agent in jobby"), the one with something
-// going on — running, waiting for an approval, or with subagents at work. Null unless exactly one.
+// going on — running, waiting for an approval, or with subagents or background commands at work.
+// Null unless exactly one.
 export function pickActive(chats) {
-  const active = chats.filter((c) => ["running", "initializing"].includes(c.status) || c.permissions.length > 0 || c.subagentsRunning > 0);
+  const active = chats.filter((c) => ["running", "initializing"].includes(c.status) || c.permissions.length > 0 || c.subagentsRunning > 0 || c.commandsRunning > 0);
   return active.length === 1 ? active[0] : null;
 }
 
@@ -354,8 +355,56 @@ export function chatData(chat, now = Date.now()) {
     ...(chat.model ? { model: chat.model } : {}),
     ...(chat.thinking ? { thinking: chat.thinking } : {}),
     ...(chat.subagentsRunning !== undefined ? { subagents_running: chat.subagentsRunning } : {}),
+    ...(chat.commandsRunning !== undefined ? { commands_running: chat.commandsRunning } : {}),
+    ...(chat.schedules ? { schedules: chat.schedules.map((s) => scheduleData(s, now)) } : {}),
     ...(context ? { context } : {}),
   };
+}
+
+// ---- Schedules ----------------------------------------------------------------------------------
+// Paseo's schedules on a chat (heartbeats too): a prompt sent to the chat on a cadence. Its name or
+// prompt is someone's words: on one line, cut short.
+
+const SCHEDULE_NAME = 60;
+
+function scheduleName(s) {
+  return truncate(oneLine(s.name?.trim() || s.prompt), SCHEDULE_NAME);
+}
+
+// "every 10 min", "every 1 h 30 min", or "cron 0 9 * * * Europe/Warsaw".
+function cadenceText(cadence) {
+  if (cadence?.type === "every") return `every ${duration(cadence.everyMs)}`;
+  if (cadence?.type === "cron") return `cron ${oneLine(cadence.expression)}${cadence.timezone ? ` ${oneLine(cadence.timezone)}` : ""}`;
+  return "on its own cadence";
+}
+
+// "in 5 min", "in 2 h 10 min", or "due now" for a run that is late.
+function inTime(iso, now) {
+  const ms = Date.parse(iso) - now;
+  return ms > 30_000 ? `in ${duration(ms)}` : "due now";
+}
+
+function scheduleWords(s, now) {
+  const when = s.status === "paused" ? "paused" : s.nextRunAt ? `next ${inTime(s.nextRunAt, now)}` : null;
+  return `"${scheduleName(s)}" (${cadenceText(s.cadence)}${when ? `, ${when}` : ""})`;
+}
+
+function scheduleData(s, now) {
+  return {
+    id: s.id,
+    name: scheduleName(s),
+    status: s.status,
+    cadence: cadenceText(s.cadence),
+    next_run_at: s.status === "paused" ? null : toIso(s.nextRunAt),
+    text: scheduleWords(s, now),
+  };
+}
+
+// What a chat line says of its schedules, after the chat's state; nothing when it has none.
+function schedulesTail(chat, now) {
+  const list = chat.schedules ?? [];
+  if (list.length === 0) return "";
+  return `; ${list.length} schedule(s): ${list.map((s) => scheduleWords(s, now)).join("; ")}`;
 }
 
 // How full the agent's context window is, from Paseo's lastUsage: the numbers its own context meter
@@ -429,7 +478,11 @@ export function chatState(chat) {
     const whole = first.kind !== "question" && chat.permissions.length === 1 && line === oneLine(describePermission(first, Infinity));
     return `waiting for ${what}: ${line}${whole ? ` [request ${first.id}]` : ""}`;
   }
-  const helpers = chat.subagentsRunning > 0 ? `${chat.subagentsRunning} subagent(s) working` : null;
+  const work = [
+    chat.subagentsRunning > 0 ? `${chat.subagentsRunning} subagent(s) working` : null,
+    chat.commandsRunning > 0 ? `${chat.commandsRunning} background command(s) running` : null,
+  ].filter(Boolean);
+  const helpers = work.length ? work.join(", ") : null;
   if (chat.status === "running" || chat.status === "initializing") return helpers ? `running, ${helpers}` : "running";
   if (helpers) return helpers;
   if (chat.status === "error" || chat.attention === "error") return "error";
@@ -464,7 +517,7 @@ export function chatRuntime(chat) {
 export function chatLine(chat, now = Date.now()) {
   const archived = chat.archived ? ", archived" : "";
   const runtime = chatRuntime(chat);
-  return `${chatName(chat)} (${oneLine(chat.project)}): ${chatState(chat)}${archived}, ${ago(chat.updatedAt, now)}${runtime ? `, ${runtime}` : ""} [id ${chat.id}]`;
+  return `${chatName(chat)} (${oneLine(chat.project)}): ${chatState(chat)}${archived}, ${ago(chat.updatedAt, now)}${runtime ? `, ${runtime}` : ""}${schedulesTail(chat, now)} [id ${chat.id}]`;
 }
 
 // The structured form of one tool call. With where it starts in the timeline (`seq`) it also says
@@ -542,9 +595,9 @@ export function pinnedLine(row, now = Date.now(), { workspaceId = false } = {}) 
     const [chat] = row.chats;
     // A row named like its project or folder says nothing of its chat, which then goes by its title.
     const name = normalize(chatName(chat)) === normalize(truncate(row.name, 70)) ? "" : `chat "${chatName(chat)}", `;
-    return `${head}: ${name}${chatState(chat)}, ${ago(chat.updatedAt, now)} [id ${chat.id}]`;
+    return `${head}: ${name}${chatState(chat)}, ${ago(chat.updatedAt, now)}${schedulesTail(chat, now)} [id ${chat.id}]`;
   }
-  return `${head}: ${row.chats.length} chats: ${row.chats.map((c) => `${chatName(c)}, ${chatState(c)}, ${ago(c.updatedAt, now)} [id ${c.id}]`).join("; ")}`;
+  return `${head}: ${row.chats.length} chats: ${row.chats.map((c) => `${chatName(c)}, ${chatState(c)}, ${ago(c.updatedAt, now)}${schedulesTail(c, now)} [id ${c.id}]`).join("; ")}`;
 }
 
 // list_pinned_chats' answer over the pinned rows of its scope (a project, or "all projects"), latest
@@ -1025,12 +1078,19 @@ export function activityData({ chat, subagents, turnStartedAt, parentStep, now =
   const { page, nextOffset } = subagentPage(subagents, { turnStartedAt, allTurns, offset, limit });
   const parentRunning = ["running", "initializing"].includes(chat.status);
   const waitingOnHelpers = running.length > 0 && (!parentStep || parentStep.startsWith("waiting for a subagent"));
+  const commands = chat.commandsRunning ?? 0;
   return {
     chat: chatData({ ...chat, subagentsRunning: running.length }, now),
-    working: parentRunning || running.length > 0,
+    working: parentRunning || running.length > 0 || commands > 0,
     turn_started_at: toIso(turnStartedAt),
     turn_elapsed: parentRunning && start ? duration(now - start) : null,
-    current_step: parentRunning ? (waitingOnHelpers ? `waiting for ${running.length} subagent(s)` : (parentStep ?? null)) : null,
+    current_step: parentRunning
+      ? waitingOnHelpers
+        ? `waiting for ${running.length} subagent(s)`
+        : (parentStep ?? null)
+      : running.length === 0 && commands > 0
+        ? `${commands} background command(s) running`
+        : null,
     subagents_running: running.length,
     subagents_done: subagents.length - running.length,
     ...(offset === undefined ? {} : { offset, next_offset: nextOffset }),
